@@ -1,0 +1,21 @@
+# BookForge configuration — SMALL TEST (smoke run, not a real series).
+#
+# Use with:  python -m bookforge.main --config bookforge/config.small.yaml run
+#
+# 1 book x 3 chapters x ~600 words = ~1,800 words.
+# Short LitRPG adventure to test worldbuilding, progression,
+# game mechanics, humour and character development.
+
+premise: "When ordinary office worker Daniel Hayes wakes up on a cold stone floor, he discovers that Earth has been transformed into a massive multiplayer survival game. A mysterious system announces that humanity has entered its first dungeon trial. Everyone receives a character class, a status window and a chance to survive. Daniel receives an apparently useless class: Unregistered. While other players gain powerful combat abilities, Daniel discovers that his strange class allows him to see glitches in the game's rules. With monsters hunting players, mysterious administrators watching their every move, and increasingly dangerous challenges ahead, Daniel must learn to exploit the system before the system decides to delete him."
+genre: LitRPG, GameLit, fantasy, action adventure
+tone: darkly humorous, fast-paced, entertaining, suspenseful, occasionally brutal
+audience: adult readers of progression fantasy and LitRPG
+num_books: 1
+chapters_per_book: 3
+words_per_chapter: 600
+pov: third person limited
+llm_url: "http://localhost:5002/v1"
+tts_engine: qwen3tts        # kokoro | qwen3tts
+avoid_phrases:
+  - "suddenly"
+  - "all of a sudden"

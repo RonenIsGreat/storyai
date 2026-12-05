@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Virtualenv
+.venv/
+
+# Test / analysis caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Pipeline data
+output/
+final/
+
+# Pipeline state
+.opencode/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp

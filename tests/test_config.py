@@ -1,0 +1,125 @@
+"""Unit tests for storyai.config (Config.load validation)."""
+
+import copy
+
+import pytest
+import yaml
+
+from storyai.config import Config, ConfigError
+
+VALID = {
+    "premise": "A lighthouse keeper discovers the light holds back something old.",
+    "genre": "literary fantasy",
+    "tone": "atmospheric",
+    "audience": "adult readers",
+    "num_books": 3,
+    "chapters_per_book": 24,
+    "words_per_chapter": 3000,
+    "pov": "third person limited",
+    "llm_url": "http://localhost:5001/v1",
+    "tts_engine": "kokoro",
+}
+
+
+def write_config(tmp_path, data):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return path
+
+
+def test_valid_config_loads_and_round_trips(tmp_path):
+    path = write_config(tmp_path, dict(VALID, avoid_phrases=["suddenly"]))
+    cfg = Config.load(path)
+
+    assert isinstance(cfg, Config)
+    assert cfg.premise == VALID["premise"]
+    assert cfg.genre == VALID["genre"]
+    assert cfg.tone == VALID["tone"]
+    assert cfg.audience == VALID["audience"]
+    assert cfg.num_books == 3
+    assert cfg.chapters_per_book == 24
+    assert cfg.words_per_chapter == 3000
+    assert cfg.pov == VALID["pov"]
+    assert cfg.llm_url == VALID["llm_url"]
+    assert cfg.tts_engine == "kokoro"
+    assert cfg.avoid_phrases == ("suddenly",)
+    assert cfg.total_chapters == 72
+
+    # Round-trip: dump back to YAML and reload; all fields survive.
+    out = tmp_path / "roundtrip.yaml"
+    cfg.dump(out)
+    cfg2 = Config.load(out)
+    assert cfg2 == cfg
+    assert cfg2.avoid_phrases == ("suddenly",)
+
+
+def test_avoid_phrases_defaults_to_empty(tmp_path):
+    cfg = Config.load(write_config(tmp_path, VALID))
+    assert cfg.avoid_phrases == ()
+
+
+@pytest.mark.parametrize("engine", ["gpt", "Kokoro", "", None])
+def test_bad_tts_engine_rejected(tmp_path, engine):
+    data = dict(VALID, tts_engine=engine)
+    with pytest.raises(ConfigError, match="tts_engine"):
+        Config.load(write_config(tmp_path, data))
+
+
+def test_missing_required_key_rejected(tmp_path):
+    data = copy.deepcopy(VALID)
+    del data["llm_url"]
+    with pytest.raises(ConfigError, match="llm_url"):
+        Config.load(write_config(tmp_path, data))
+
+
+@pytest.mark.parametrize("key", ["num_books", "chapters_per_book", "words_per_chapter"])
+@pytest.mark.parametrize("value", [0, -1, "three", 2.5, True])
+def test_non_positive_counts_rejected(tmp_path, key, value):
+    data = dict(VALID, **{key: value})
+    with pytest.raises(ConfigError, match=key):
+        Config.load(write_config(tmp_path, data))
+
+
+@pytest.mark.parametrize("url", ["localhost:5001/v1", "ftp://localhost:5001/v1", ""])
+def test_bad_llm_url_rejected(tmp_path, url):
+    data = dict(VALID, llm_url=url)
+    with pytest.raises(ConfigError, match="llm_url"):
+        Config.load(write_config(tmp_path, data))
+
+
+def test_missing_file_raises(tmp_path):
+    with pytest.raises(ConfigError, match="not found"):
+        Config.load(tmp_path / "nope.yaml")
+
+
+# --- T-VF-013 tests ---
+
+
+def test_load_invalid_yaml_raises_config_error(tmp_path):
+    """Syntactically invalid YAML raises ConfigError (not a yaml exception)."""
+    path = tmp_path / "config.yaml"
+    path.write_text("premise: [unclosed\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="invalid YAML"):
+        Config.load(path)
+
+
+def test_load_non_dict_root_raises_config_error(tmp_path):
+    """A YAML root that is a list (not a mapping) raises ConfigError."""
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(["just", "a", "list"]), encoding="utf-8")
+    with pytest.raises(ConfigError, match="config root must be a mapping"):
+        Config.load(path)
+
+
+def test_load_blank_required_string_raises_config_error(tmp_path):
+    """A blank required string key (premise: '') raises ConfigError."""
+    data = dict(VALID, premise="")
+    with pytest.raises(ConfigError, match="must be a non-empty string"):
+        Config.load(write_config(tmp_path, data))
+
+
+def test_load_bad_avoid_phrases_raises_config_error(tmp_path):
+    """avoid_phrases that is not a list of strings raises ConfigError."""
+    data = dict(VALID, avoid_phrases="not-a-list")
+    with pytest.raises(ConfigError, match="must be a list of strings"):
+        Config.load(write_config(tmp_path, data))

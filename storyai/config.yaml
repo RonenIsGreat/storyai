@@ -1,0 +1,28 @@
+# BookForge configuration — example values, edit to taste.
+#
+# Phase 1 (writing) uses `llm_url` (a local OpenAI-compatible endpoint,
+# e.g. KoboldCpp). Phase 2 (audio) uses `tts_engine`.
+#
+# All required keys: premise, genre, tone, audience, num_books,
+# chapters_per_book, words_per_chapter, pov, llm_url, tts_engine.
+# `avoid_phrases` is optional (style rules the writer must avoid).
+#
+# Per-book finalization: after each book is voiced, its chapter MP3s
+# are moved to `final/<book-title>/` and the book's work tree under
+# `output/` is deleted with its state reset (a series-level receipt is
+# written to `output/series/finalized_book_XX.json`). The book title is
+# LLM-generated, so there is no config field for it.
+
+premise: "When ordinary office worker Daniel Hayes wakes up on a cold stone floor, he discovers that Earth has been transformed into a massive multiplayer survival game. A mysterious system announces that humanity has entered its first dungeon trial. Everyone receives a character class, a status window and a chance to survive. Daniel receives an apparently useless class: Unregistered. While other players gain powerful combat abilities, Daniel discovers that his strange class allows him to see glitches in the game's rules. With monsters hunting players, mysterious administrators watching their every move, and increasingly dangerous challenges ahead, Daniel must learn to exploit the system before the system decides to delete him."
+genre: LitRPG, GameLit, fantasy, action adventure
+tone: darkly humorous, fast-paced, entertaining, suspenseful, occasionally brutal
+audience: adult readers of progression fantasy and LitRPG
+num_books: 3
+chapters_per_book: 24
+words_per_chapter: 3000
+pov: third person limited
+llm_url: "http://localhost:5002/v1"
+tts_engine: qwen3tts        # kokoro | qwen3tts
+avoid_phrases:
+  - "suddenly"
+  - "all of a sudden"
