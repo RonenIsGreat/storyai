@@ -326,6 +326,17 @@ class Qwen3TtsEngine(TtsEngine):
             # cannot be called on meta tensors". Load onto an explicitly
             # available device instead: CUDA when present, else CPU.
             device = "cuda:0" if torch.cuda.is_available() else "cpu"
+            if device == "cpu":
+                warnings.warn(
+                    "Qwen3-TTS is using CPU because this PyTorch install "
+                    "cannot access CUDA. On an NVIDIA GPU system, install "
+                    "the CUDA build with `python -m pip install "
+                    "--force-reinstall torch --index-url "
+                    "https://download.pytorch.org/whl/cu128` and verify "
+                    "`torch.cuda.is_available()` is True.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
             if self._voice_model is None:
                 self._voice_model = Qwen3TTSModel.from_pretrained(
                     QWEN_VOICEDESIGN_MODEL_ID,

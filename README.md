@@ -99,7 +99,12 @@ The short version:
 python -m venv .venv
 .venv\Scripts\activate        # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements.txt
+# For Qwen3-TTS on an NVIDIA GPU, install CUDA-enabled PyTorch:
+python -m pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128
 ```
+
+Qwen3-TTS automatically uses CUDA when available. Verify it with
+`python -c "import torch; print(torch.cuda.is_available())"`.
 
 `requirements.txt` is the dependency floor. For a reproducible,
 hash-pinned install, use the lockfile instead:

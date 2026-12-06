@@ -23,7 +23,21 @@ From the repository root:
 py -3.11 -m venv .venv        # Windows (Linux/macOS: python3.11 -m venv .venv)
 .venv\Scripts\activate        # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements.txt
+# NVIDIA GPU: install CUDA-enabled PyTorch (required for Qwen3-TTS on GPU)
+python -m pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128
 ```
+
+Check GPU access before running audio synthesis:
+
+```powershell
+python -c "import torch; print(torch.__version__, torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CUDA unavailable')"
+```
+
+The project selects CUDA automatically for Qwen3-TTS when PyTorch reports
+it as available. If CUDA is unavailable, synthesis warns and falls back to
+CPU. The CUDA-enabled wheel includes its CUDA runtime; keep your NVIDIA
+driver current. See [PyTorch's install selector](https://pytorch.org/get-started/locally/)
+for the current supported CUDA wheel options.
 
 `requirements.txt` is the dependency floor (`openai`, `PyYAML`, `rich`,
 `kokoro`). For a reproducible hash-pinned install you can use the
