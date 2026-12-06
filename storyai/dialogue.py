@@ -39,10 +39,11 @@ One batched LLM call per chapter (``complete_json``): the numbered list of
 dialogue lines plus the bible character names, asking only *who speaks*
 each line. The answer is a JSON object mapping each line number
 (``"1".."N"``) to a character name (exactly as given) or the literal
-``"narrator"`` (thought/internal lines). The validator requires exactly N
-keys and values drawn from the bible names + ``"narrator"`` (case-
-sensitive); violations raise :class:`ValueError` with a specific message,
-which drives the bounded retry.
+``"narrator"`` (thought/internal lines). Explicitly quoted nicknames in a
+bible character name are accepted and normalized to the canonical name, so
+the correct character voice is used. The validator requires exactly N keys
+and recognized speakers; violations raise :class:`ValueError` with a
+specific message, which drives the bounded retry.
 
 The final script walks the segments in order: narration segments get
 speaker ``"narrator"``; dialogue segments get the LLM's speaker by their
@@ -168,7 +169,23 @@ def split_quotes(text: str) -> List[Dict[str, Any]]:
     return merged
 
 
-def validate_speaker_map(obj: Any, line_count: int, names: List[str]) -> None:
+def _speaker_aliases(names: List[str]) -> Dict[str, str]:
+    """Map nicknames explicitly quoted in bible names to canonical names."""
+    aliases: Dict[str, str] = {}
+    for name in names:
+        for alias in re.findall(r"['\"“]([^'\"”]+)['\"”]", name):
+            alias = alias.strip()
+            if alias and alias not in names:
+                aliases[alias] = name
+    return aliases
+
+
+def validate_speaker_map(
+    obj: Any,
+    line_count: int,
+    names: List[str],
+    aliases: Optional[Dict[str, str]] = None,
+) -> None:
     """Validate a speaker map for *line_count* dialogue lines.
 
     Must be a dict with exactly the keys ``"1".."N"``; every value must be
@@ -194,7 +211,8 @@ def validate_speaker_map(obj: Any, line_count: int, names: List[str]) -> None:
             f"speaker map must have exactly the keys '1'..'{line_count}' "
             f"({'; '.join(detail)})"
         )
-    allowed = set(names) | {"narrator"}
+    aliases = aliases or {}
+    allowed = set(names) | set(aliases) | {"narrator"}
     for i in range(1, line_count + 1):
         speaker = obj[str(i)]
         if not isinstance(speaker, str) or speaker not in allowed:
@@ -204,14 +222,21 @@ def validate_speaker_map(obj: Any, line_count: int, names: List[str]) -> None:
             )
 
 
-def _speaker_prompt(lines: List[str], names: List[str]) -> str:
+def _speaker_prompt(
+    lines: List[str], names: List[str], aliases: Optional[Dict[str, str]] = None
+) -> str:
     numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(lines, 1))
     name_list = ", ".join(names)
+    alias_note = ""
+    if aliases:
+        alias_note = "\n\nKNOWN NICKNAMES (output the canonical name):\n" + "\n".join(
+            f"{alias} -> {canonical}" for alias, canonical in aliases.items()
+        )
     return (
         "You are the dialogue-tagging module of a local book pipeline. "
         "Below are the quoted lines of a chapter, numbered 1..N, and the "
         "cast of the book.\n\n"
-        "CHARACTERS\n" + name_list + "\n\n"
+        "CHARACTERS\n" + name_list + alias_note + "\n\n"
         "DIALOGUE LINES\n" + numbered + "\n\n"
         "For each line, decide who speaks it. A line may be spoken by one "
         "of the characters above, or it may be a character's unspoken "
@@ -260,12 +285,18 @@ def tag_speakers(
 
     segments = split_quotes(chapter_text)
     dialogue_lines = [seg["text"] for seg in segments if seg["kind"] == "dialogue"]
+    aliases = _speaker_aliases(names)
 
     if dialogue_lines:
         mapping = llm.complete_json(
-            _speaker_prompt(dialogue_lines, names),
-            schema_validator=lambda obj: validate_speaker_map(obj, len(dialogue_lines), names),
+            _speaker_prompt(dialogue_lines, names, aliases),
+            schema_validator=lambda obj: validate_speaker_map(
+                obj, len(dialogue_lines), names, aliases
+            ),
         )
+        mapping = {
+            line: aliases.get(speaker, speaker) for line, speaker in mapping.items()
+        }
     else:
         mapping = {}
 
