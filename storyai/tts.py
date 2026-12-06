@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 import io
+import logging
 import os
 import wave
 import warnings
@@ -113,6 +114,30 @@ def _segment_fingerprint(engine: str, segment: dict, voices: Dict[str, dict]) ->
             "voice": voices.get(speaker),
         }
     )
+
+
+class _PadTokenNoticeFilter(logging.Filter):
+    """Hide Transformers' repeated informational pad-token notice."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not record.getMessage().startswith(
+            "Setting `pad_token_id` to `eos_token_id`:"
+        )
+
+
+_PAD_TOKEN_NOTICE_FILTER = _PadTokenNoticeFilter()
+
+
+def _suppress_pad_token_notice() -> None:
+    logger = logging.getLogger("transformers.generation.utils")
+    if _PAD_TOKEN_NOTICE_FILTER not in logger.filters:
+        logger.addFilter(_PAD_TOKEN_NOTICE_FILTER)
+
+
+def _report_progress(engine: Any, detail: str) -> None:
+    reporter = getattr(engine, "_progress_reporter", None)
+    if reporter is not None:
+        reporter.set_detail(detail)
 
 
 def _chapter_fingerprint(engine: str, script: dict, voices: Dict[str, dict]) -> str:
@@ -241,6 +266,10 @@ class KokoroEngine(TtsEngine):
         self.config = config
         self._voices: Dict[str, dict] = dict(voices) if voices else {}
         self._model = model
+        self._progress_reporter: Optional[Any] = None
+
+    def set_progress_reporter(self, reporter: Any) -> None:
+        self._progress_reporter = reporter
 
     def _load_model(self) -> None:
         """Load the Kokoro pipeline once (lazy import; CPU by default).
@@ -334,6 +363,10 @@ class KokoroEngine(TtsEngine):
                 pause = scene_pause_ms if segment.get("scene_break") else pause_ms
                 frames.append(make_silence_frames(pause))
             seg_path = seg_dir / f"seg_{index:02d}.wav"
+            _report_progress(
+                self,
+                f"Synthesizing segment {index}/{len(segments)} — {segment['speaker']}",
+            )
             _synthesize_cached_segment(self, segment, self._voices, seg_path)
             with wave.open(str(seg_path), "rb") as wav:
                 frames.append(wav.readframes(wav.getnframes()))
@@ -372,6 +405,12 @@ class Qwen3TtsEngine(TtsEngine):
         self._model = model
         self._voice_model = voice_model
         self._series_dir: Optional[Path] = None
+        self._progress_reporter: Optional[Any] = None
+        self._voice_position: Dict[str, int] = {}
+        self._voice_total = 0
+
+    def set_progress_reporter(self, reporter: Any) -> None:
+        self._progress_reporter = reporter
 
     def _load_models(self) -> None:
         """Load the Qwen3-TTS models once (lazy imports; CUDA when available).
@@ -389,6 +428,7 @@ class Qwen3TtsEngine(TtsEngine):
                     "qwen-tts is not installed; install it with: "
                     "pip install qwen-tts"
                 ) from exc
+            _suppress_pad_token_notice()
             import torch
             # ``device_map="auto"`` leaves the weights on the meta device
             # when no usable GPU is available (or VRAM is insufficient),
@@ -408,19 +448,21 @@ class Qwen3TtsEngine(TtsEngine):
                     stacklevel=2,
                 )
             if self._voice_model is None:
+                _report_progress(self, "Loading Qwen3-TTS VoiceDesign model…")
                 self._voice_model = Qwen3TTSModel.from_pretrained(
                     QWEN_VOICEDESIGN_MODEL_ID,
                     device_map=device,
                     dtype=torch.bfloat16,
                 )
             if self._model is None:
+                _report_progress(self, "Loading Qwen3-TTS speech model…")
                 self._model = Qwen3TTSModel.from_pretrained(
                     QWEN_BASE_MODEL_ID,
                     device_map=device,
                     dtype=torch.bfloat16,
                 )
 
-    def _ensure_reference_clip(self, entry: dict) -> Path:
+    def _ensure_reference_clip(self, entry: dict, voice_ref: str) -> Path:
         """Return the character's designed reference clip, designing it if absent.
 
         The clip lives at the entry's ``qwen3_voice`` path under the
@@ -435,7 +477,11 @@ class Qwen3TtsEngine(TtsEngine):
         clip = series_dir / entry["qwen3_voice"]
         if clip.is_file() and clip.stat().st_size > 0:
             return clip
+        position = self._voice_position.get(voice_ref)
+        voice_count = f" ({position}/{self._voice_total})" if position else ""
+        _report_progress(self, f"Preparing voice for {voice_ref}{voice_count}…")
         self._load_models()
+        _report_progress(self, f"Designing reference voice for {voice_ref}{voice_count}…")
         wavs, sr = self._voice_model.generate_voice_design(
             text=QWEN_REFERENCE_TEXT,
             language="English",
@@ -465,7 +511,7 @@ class Qwen3TtsEngine(TtsEngine):
         if entry is None:
             known = ", ".join(sorted(self._voices)) or "(none set)"
             raise ValueError(f"unknown voice_ref {voice_ref!r}; known refs: {known}")
-        clip = self._ensure_reference_clip(entry)
+        clip = self._ensure_reference_clip(entry, voice_ref)
         self._load_models()
         wavs, sr = self._model.generate_voice_clone(
             text=text,
@@ -511,6 +557,9 @@ class Qwen3TtsEngine(TtsEngine):
         self._series_dir = Path(state.root) / "series"
         self._voices = dict(voices)
         segments = script["segments"]
+        speakers = list(dict.fromkeys(segment["speaker"] for segment in segments))
+        self._voice_position = {speaker: index for index, speaker in enumerate(speakers, 1)}
+        self._voice_total = len(speakers)
         chapter_fingerprint = _chapter_fingerprint(
             type(self).__name__, script, self._voices
         )
@@ -526,6 +575,10 @@ class Qwen3TtsEngine(TtsEngine):
                 pause = scene_pause_ms if segment.get("scene_break") else pause_ms
                 frames.append(make_silence_frames(pause))
             seg_path = seg_dir / f"seg_{index:02d}.wav"
+            _report_progress(
+                self,
+                f"Synthesizing segment {index}/{len(segments)} — {segment['speaker']}",
+            )
             _synthesize_cached_segment(self, segment, self._voices, seg_path)
             with wave.open(str(seg_path), "rb") as wav:
                 frames.append(wav.readframes(wav.getnframes()))

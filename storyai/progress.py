@@ -94,10 +94,12 @@ class ProgressReporter:
         self.book: Optional[int] = None
         self.chapter: Optional[int] = None
         self.step: Optional[str] = None
+        self.detail: Optional[str] = None
         self.words: int = 0
         self.rate: Optional[float] = None  # tokens/second
         self._rate_explicit: bool = False  # True once set_rate() was called
         self._start_time: Optional[float] = None  # wall-clock monotonic start
+        self._rate_words: int = 0  # excludes words loaded from cached chapters
         self.finished: bool = False
 
     # ------------------------------------------------------------------
@@ -114,28 +116,44 @@ class ProgressReporter:
 
     def set_book(self, book_num: int, total_books: int) -> None:
         """Enter book *book_num* of *total_books* (resets chapter/step)."""
+        if self.book is not None and self.book != book_num:
+            self._print_separator()
         self.book = book_num
         self.total_books = total_books
         self.chapter = None
         self.step = None
+        self.detail = None
         self._log()
         self._refresh()
 
     def set_chapter(self, chapter_num: int, total_chapters: int) -> None:
         """Enter chapter *chapter_num* of *total_chapters* (resets step)."""
+        if self.chapter is not None and self.chapter != chapter_num:
+            self._print_separator()
         self.chapter = chapter_num
         self.total_chapters = total_chapters
         self.step = None
+        self.detail = None
         self._log()
         self._refresh()
 
     def set_step(self, label: str) -> None:
         """Set the current step label (e.g. ``"write_scene"``)."""
         self.step = label
+        self.detail = None
         self._log()
         self._refresh()
 
-    def add_words(self, n: int) -> None:
+    def set_detail(self, detail: Optional[str]) -> None:
+        """Show the current activity within a step without logging noise."""
+        self.detail = detail
+        if detail:
+            # Keep long TTS stages visible when terminal output does not
+            # redraw Rich's live panel in place.
+            self._console.print(f"  {detail}")
+        self._refresh()
+
+    def add_words(self, n: int, *, count_for_rate: bool = True) -> None:
         """Add *n* words to the written counter.
 
         Also auto-derives the rate from wall-clock time (``time.monotonic``):
@@ -144,9 +162,13 @@ class ProgressReporter:
         throughput estimate (it includes LLM latency and is NOT a precise
         tokenizer rate) used for the ETA. An explicit ``set_rate`` value
         always wins and suppresses auto-derivation from that point on.
+        ``count_for_rate=False`` counts cached chapter words toward the total
+        without treating instant file reads as generated output.
         """
         self.words += n
-        if not self._rate_explicit:
+        if count_for_rate:
+            self._rate_words += n
+        if count_for_rate and not self._rate_explicit:
             now = time.monotonic()
             if self._start_time is None:
                 self._start_time = now
@@ -156,7 +178,7 @@ class ProgressReporter:
                     # Wall-clock throughput (an ETA estimate, not a precise
                     # tokenizer rate): cumulative words / elapsed seconds,
                     # converted to tokens/s via WORDS_PER_TOKEN.
-                    self.rate = (self.words / elapsed) / WORDS_PER_TOKEN
+                    self.rate = (self._rate_words / elapsed) / WORDS_PER_TOKEN
         self._refresh()
 
     def set_rate(self, tokens_per_second: float) -> None:
@@ -177,6 +199,18 @@ class ProgressReporter:
         self._stop_live()
         self._console.print(self.render())
 
+    def close(self) -> None:
+        """Stop the live display without marking a failed run as complete."""
+        self._stop_live()
+
+    def _print_separator(self) -> None:
+        """Visually separate progress batches in the console."""
+        rule = getattr(self._console, "rule", None)
+        if callable(rule):
+            rule(style="dim")
+        else:
+            self._console.print("-" * 56)
+
     # ------------------------------------------------------------------
     # ETA
     # ------------------------------------------------------------------
@@ -188,6 +222,12 @@ class ProgressReporter:
         count was given. Math: words/s = rate × WORDS_PER_TOKEN;
         ETA = max(0, total_words - words) / words/s.
         """
+        if self.finished:
+            return 0.0
+        if self.step is not None and self.step != "write_scene":
+            return None
+        if self.total_words is not None and self.words >= self.total_words:
+            return None
         if self.rate is None or self.rate <= 0 or self.total_words is None:
             return None
         words_per_second = self.rate * WORDS_PER_TOKEN
@@ -233,6 +273,7 @@ class ProgressReporter:
                 book_line,
                 chapter_line,
                 f"Step: {self.step or '--'}",
+                *([f"Activity: {self.detail}"] if self.detail else []),
                 f"Words: {words_line}",
                 f"Rate: {rate_line}",
                 f"ETA: {self.eta_text()}",

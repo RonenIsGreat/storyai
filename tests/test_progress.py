@@ -123,6 +123,7 @@ def test_render_text_shows_all_levels(tmp_path):
     reporter.set_book(2, 3)
     reporter.set_chapter(11, 24)
     reporter.set_step("write_scene")
+    reporter.set_detail("Designing reference voice for Mara")
     reporter.add_words(4521)
     reporter.set_rate(12.3)
 
@@ -130,6 +131,7 @@ def test_render_text_shows_all_levels(tmp_path):
     assert "Book 2 of 3" in text
     assert "Chapter 11 of 24" in text
     assert "Step: write_scene" in text
+    assert "Activity: Designing reference voice for Mara" in text
     assert "Words: 4521 / 72000" in text
     assert "Rate: 12.3 tok/s" in text
     assert "ETA:" in text
@@ -175,6 +177,21 @@ def test_explicit_set_rate_overrides_auto_rate(tmp_path, monkeypatch):
 
     assert reporter.rate == 55.0
     assert reporter._rate_explicit is True
+
+
+def test_cached_words_do_not_inflate_generation_rate(tmp_path, monkeypatch):
+    import storyai.progress as progress_mod
+
+    times = iter([0.0, 10.0])
+    monkeypatch.setattr(progress_mod.time, "monotonic", lambda: next(times))
+    reporter = ProgressReporter(root=tmp_path, console=DummyConsole())
+
+    reporter.add_words(1000, count_for_rate=False)
+    reporter.add_words(200)
+    reporter.add_words(100)
+
+    assert reporter.words == 1300
+    assert reporter.rate == pytest.approx((300 / 10.0) / WORDS_PER_TOKEN)
 
 
 def test_auto_rate_appears_in_log_and_eta(tmp_path, monkeypatch):
@@ -234,3 +251,24 @@ def test_eta_text_hours_format(tmp_path):
     minutes, _secs = divmod(rem, 60)
     expected = f"{hours}h {minutes:02d}m"
     assert reporter.eta_text() == expected
+
+
+def test_eta_is_not_zero_after_word_target_until_pipeline_finishes(tmp_path):
+    reporter = ProgressReporter(root=tmp_path, console=DummyConsole(), total_words=100)
+    reporter.rate = 10.0
+    reporter.words = 100
+
+    assert reporter.eta_text() == "--"
+
+    reporter.finish()
+    assert reporter.eta_text() == "0s"
+
+
+def test_chapter_transitions_print_separator(tmp_path):
+    console = DummyConsole()
+    reporter = ProgressReporter(root=tmp_path, console=console)
+    reporter.set_book(1, 2)
+    reporter.set_chapter(1, 3)
+    reporter.set_chapter(2, 3)
+
+    assert any("-" * 56 in batch for batch in console.prints)

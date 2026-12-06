@@ -554,7 +554,8 @@ def test_main_audio_subcommand_returns_0(tmp_path, monkeypatch):
     assert args[0] == config
     assert isinstance(args[1], RunState)
     assert args[2] is engine_factory.return_value
-    assert kwargs == {"export": "mp3"}
+    assert kwargs["export"] == "mp3"
+    assert isinstance(kwargs["reporter"], ProgressReporter)
 
 
 def test_main_run_subcommand_returns_0(tmp_path, monkeypatch):

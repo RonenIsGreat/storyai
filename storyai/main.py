@@ -137,6 +137,7 @@ def run_pipeline(
                     prior_summaries[prev] = text
 
             reporter.set_step("write_scene")
+            chapter_was_cached = state.is_done("write", book, chapter, "chapter")
             text = writer.write_chapter(
                 book,
                 chapter,
@@ -144,7 +145,9 @@ def run_pipeline(
                 bible,
                 prior_summaries=prior_summaries,
             )
-            reporter.add_words(len(text.split()))
+            reporter.add_words(
+                len(text.split()), count_for_rate=not chapter_was_cached
+            )
 
             reporter.set_step("summarize")
             writer.summarize_chapter(book, chapter)
@@ -205,6 +208,12 @@ def _audio_phase(
     if not bible_path.is_file():
         raise RuntimeError("bible.json missing — run the writing phase first")
     bible = _read_json(bible_path)
+    if reporter is not None:
+        setter = getattr(engine, "set_progress_reporter", None)
+        if callable(setter):
+            setter(reporter)
+        reporter.set_step("cast_voices")
+        reporter.set_detail("Assigning character voices")
     voices = cast_voices(bible, state)
 
     books = [book] if book is not None else range(1, config.num_books + 1)
@@ -244,6 +253,8 @@ def _audio_phase(
                 state.is_done("audio", book, chapter, "synth")
                 and _cache_matches(raw_wav, fingerprint)
             ):
+                if reporter is not None:
+                    reporter.set_detail("Synthesizing chapter audio")
                 try:
                     previous_raw = (raw_wav.stat().st_mtime_ns, raw_wav.stat().st_size)
                 except FileNotFoundError:
@@ -270,6 +281,7 @@ def _audio_phase(
             if not state.is_done("audio", book, chapter, "mp3"):
                 if reporter is not None:
                     reporter.set_step("encode_mp3")
+                    reporter.set_detail("Encoding chapter MP3")
                 assemble_chapter(raw_wav, mp3_path, run=run)
                 state.mark_done("audio", book, chapter, "mp3")
 
@@ -372,7 +384,19 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         engine = create_engine(config)
         if args.command == "audio":
-            _audio_phase(config, state, engine, export=args.export)
+            reporter = ProgressReporter(
+                root=state.root,
+                total_words=config.total_chapters * config.words_per_chapter,
+            )
+            reporter.start(config.num_books, config.total_chapters)
+            try:
+                _audio_phase(
+                    config, state, engine, reporter=reporter, export=args.export
+                )
+            except Exception:
+                reporter.close()
+                raise
+            reporter.finish()
             return 0
 
         # run
