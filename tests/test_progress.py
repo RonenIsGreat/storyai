@@ -285,8 +285,11 @@ def test_synthesis_eta_uses_chars_and_refines_after_a_segment(tmp_path, monkeypa
 
     assert reporter.eta_seconds() == pytest.approx(20.0)
     assert "Rate: 5.0 chars/s" in reporter.render_text()
+    assert "TTS chars: 0 / 100 pending" in reporter.render_text()
+    assert "Words:" not in reporter.render_text()
 
     reporter.begin_work_unit(20)
     reporter.finish_work_unit()
 
     assert reporter.eta_seconds() == pytest.approx(8.0)
+    assert "TTS chars: 20 / 100 pending" in reporter.render_text()

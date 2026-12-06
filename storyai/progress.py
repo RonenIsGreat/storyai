@@ -153,6 +153,11 @@ class ProgressReporter:
         """Set the current step label (e.g. ``"write_scene"``)."""
         self.step = label
         self.detail = None
+        if label == "synthesize":
+            self._work_total_units = None
+            self._work_completed_units = 0
+            self._work_current_units = 0
+            self._work_current_started = None
         self._log()
         self._refresh()
 
@@ -337,9 +342,21 @@ class ProgressReporter:
             chapter_line = f"Chapter {self.chapter} of {self.total_chapters}"
         else:
             chapter_line = "Chapter -- of --"
-        words_line = str(self.words)
-        if self.total_words is not None:
-            words_line += f" / {self.total_words}"
+        if self.step == "synthesize":
+            if self._work_total_units is None:
+                work_line = "TTS chars: preparing"
+            elif self._work_total_units == 0:
+                work_line = "TTS chars: none pending"
+            else:
+                work_line = (
+                    f"TTS chars: {self._work_completed_units} / "
+                    f"{self._work_total_units} pending"
+                )
+        else:
+            words_line = str(self.words)
+            if self.total_words is not None:
+                words_line += f" / {self.total_words}"
+            work_line = f"Words: {words_line}"
         if self.step == "synthesize" and self._work_total_units:
             rate = self._work_rate or self._work_default_rate
             rate_line = f"{rate:.1f} {self._work_unit}/s"
@@ -353,7 +370,7 @@ class ProgressReporter:
                 chapter_line,
                 f"Step: {self.step or '--'}",
                 *([f"Activity: {self.detail}"] if self.detail else []),
-                f"Words: {words_line}",
+                work_line,
                 f"Rate: {rate_line}",
                 f"ETA: {self.eta_text()}",
             ]
