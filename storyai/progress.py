@@ -83,8 +83,13 @@ class ProgressReporter:
         if console is None:
             console = _rich_get_console() if _RICH else _NoopConsole()
         self._console = console
-        # A real rich console exposes .live(); dummies do not.
-        self._live_ok = _RICH and callable(getattr(console, "live", None))
+        # Rich Live only redraws in place on a real terminal. Captured output
+        # should use one separated text batch per meaningful update instead.
+        self._live_ok = (
+            _RICH
+            and bool(getattr(console, "is_terminal", False))
+            and callable(getattr(console, "live", None))
+        )
         self._live: Optional[Any] = None
 
         # Display state.
@@ -124,30 +129,26 @@ class ProgressReporter:
         self.total_chapters = total_chapters or None
         if total_words is not None:
             self.total_words = total_words
-        self._refresh()
+        self._refresh(batch=True)
 
     def set_book(self, book_num: int, total_books: int) -> None:
         """Enter book *book_num* of *total_books* (resets chapter/step)."""
-        if self.book is not None and self.book != book_num:
-            self._print_separator()
         self.book = book_num
         self.total_books = total_books
         self.chapter = None
         self.step = None
         self.detail = None
         self._log()
-        self._refresh()
+        self._refresh(batch=True)
 
     def set_chapter(self, chapter_num: int, total_chapters: int) -> None:
         """Enter chapter *chapter_num* of *total_chapters* (resets step)."""
-        if self.chapter is not None and self.chapter != chapter_num:
-            self._print_separator()
         self.chapter = chapter_num
         self.total_chapters = total_chapters
         self.step = None
         self.detail = None
         self._log()
-        self._refresh()
+        self._refresh(batch=True)
 
     def set_step(self, label: str) -> None:
         """Set the current step label (e.g. ``"write_scene"``)."""
@@ -159,12 +160,12 @@ class ProgressReporter:
             self._work_current_units = 0
             self._work_current_started = None
         self._log()
-        self._refresh()
+        self._refresh(batch=True)
 
     def set_detail(self, detail: Optional[str]) -> None:
         """Update the current activity within a step without extra output."""
         self.detail = detail
-        self._refresh()
+        self._refresh(batch=bool(detail))
 
     def add_words(self, n: int, *, count_for_rate: bool = True) -> None:
         """Add *n* words to the written counter.
@@ -262,11 +263,7 @@ class ProgressReporter:
 
     def _print_separator(self) -> None:
         """Visually separate progress batches in the console."""
-        rule = getattr(self._console, "rule", None)
-        if callable(rule):
-            rule(style="dim")
-        else:
-            self._console.print("-" * 56)
+        self._console.print("-" * 36)
 
     # ------------------------------------------------------------------
     # ETA
@@ -398,7 +395,7 @@ class ProgressReporter:
             fh.write(line + "\n")
             fh.flush()
 
-    def _refresh(self) -> None:
+    def _refresh(self, *, batch: bool = False) -> None:
         """Update the display (live panel when possible, else plain print)."""
         if self._live_ok:
             try:
@@ -417,7 +414,9 @@ class ProgressReporter:
                 # Degrade gracefully: fall back to plain prints.
                 self._live_ok = False
                 self._stop_live()
-        self._console.print(self.render_text())
+        if batch:
+            self._print_separator()
+            self._console.print(self.render_text())
 
     def _stop_live(self) -> None:
         if self._live is not None:

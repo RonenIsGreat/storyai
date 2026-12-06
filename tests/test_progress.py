@@ -271,13 +271,24 @@ def test_chapter_transitions_print_separator(tmp_path):
     reporter.set_chapter(1, 3)
     reporter.set_chapter(2, 3)
 
-    assert any("-" * 56 in batch for batch in console.prints)
+    assert any("-" * 36 in batch for batch in console.prints)
+
+
+def test_fallback_progress_prints_activity_once_per_separated_batch(tmp_path):
+    console = DummyConsole()
+    reporter = ProgressReporter(root=tmp_path, console=console)
+    reporter.set_step("synthesize")
+    reporter.set_detail("Synthesizing segment 8/58 — narrator")
+
+    activity_text = "Activity: Synthesizing segment 8/58 — narrator"
+    assert sum(batch.count(activity_text) for batch in console.prints) == 1
+    assert sum("-" * 36 in batch for batch in console.prints) == 2
 
 
 def test_synthesis_eta_uses_chars_and_refines_after_a_segment(tmp_path, monkeypatch):
     import storyai.progress as progress_mod
 
-    times = iter([0.0, 1.0, 2.0, 3.0])
+    times = iter([0.0, 1.0, 3.0])
     monkeypatch.setattr(progress_mod.time, "monotonic", lambda: next(times))
     reporter = ProgressReporter(root=tmp_path, console=DummyConsole())
     reporter.set_step("synthesize")
