@@ -162,12 +162,8 @@ class ProgressReporter:
         self._refresh()
 
     def set_detail(self, detail: Optional[str]) -> None:
-        """Show the current activity within a step without logging noise."""
+        """Update the current activity within a step without extra output."""
         self.detail = detail
-        if detail:
-            # Keep long TTS stages visible when terminal output does not
-            # redraw Rich's live panel in place.
-            self._console.print(f"  {detail}")
         self._refresh()
 
     def add_words(self, n: int, *, count_for_rate: bool = True) -> None:
