@@ -31,6 +31,8 @@ and the ``qwen_tts`` import is lazy, raising an actionable
 
 from __future__ import annotations
 
+import hashlib
+import json
 import io
 import os
 import wave
@@ -73,6 +75,65 @@ QWEN_BASE_MODEL_ID = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 #: The fixed sample line used both as the VoiceDesign ``text`` and as the
 #: clone ``ref_text`` for every designed reference clip.
 QWEN_REFERENCE_TEXT = "It was a quiet morning."
+
+
+def _cache_fingerprint(value: Any) -> str:
+    """Return a stable digest for the inputs that determine a cached WAV."""
+    payload = json.dumps(
+        value, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _cache_matches(audio_path: Path, fingerprint: str) -> bool:
+    """Whether *audio_path* has a non-empty WAV and matching cache record."""
+    if not audio_path.is_file() or audio_path.stat().st_size == 0:
+        return False
+    record = audio_path.with_name(audio_path.name + ".cache.json")
+    try:
+        cached = json.loads(record.read_text(encoding="utf-8"))
+        return cached.get("fingerprint") == fingerprint
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return False
+
+
+def _write_cache_record(audio_path: Path, fingerprint: str) -> None:
+    """Record the inputs used to produce *audio_path* after synthesis."""
+    record = audio_path.with_name(audio_path.name + ".cache.json")
+    atomic_write(record, json.dumps({"fingerprint": fingerprint}) + "\n")
+
+
+def _segment_fingerprint(engine: str, segment: dict, voices: Dict[str, dict]) -> str:
+    speaker = segment["speaker"]
+    return _cache_fingerprint(
+        {
+            "engine": engine,
+            "text": segment["text"],
+            "speaker": speaker,
+            "voice": voices.get(speaker),
+        }
+    )
+
+
+def _chapter_fingerprint(engine: str, script: dict, voices: Dict[str, dict]) -> str:
+    return _cache_fingerprint(
+        {"engine": engine, "script": script, "voices": voices}
+    )
+
+
+def _synthesize_cached_segment(
+    engine: TtsEngine,
+    segment: dict,
+    voices: Dict[str, dict],
+    seg_path: Path,
+) -> None:
+    fingerprint = _segment_fingerprint(type(engine).__name__, segment, voices)
+    if not _cache_matches(seg_path, fingerprint):
+        # Existing audio without matching metadata came from an older run,
+        # text, speaker assignment, or voice mapping. Force regeneration.
+        seg_path.unlink(missing_ok=True)
+        engine.synthesize(segment["text"], segment["speaker"], seg_path)
+        _write_cache_record(seg_path, fingerprint)
 
 
 def make_silence_frames(ms: int, rate: int = SAMPLE_RATE) -> bytes:
@@ -240,11 +301,13 @@ class KokoroEngine(TtsEngine):
     ) -> Path:
         """Synthesize every segment of *script* and concatenate to *out_path*.
 
-        Runs the (is_done-guarded) ``("audio", book, chapter, "synth")``
-        step: on a completed step the existing raw WAV path is returned
-        without any model call. Otherwise each segment is synthesized in
-        order to ``<out_path.parent>/chapter_NN/seg_KK.wav`` (1-based; the
-        per-segment clip cache applies), and the segment WAVs are
+        Runs the ``("audio", book, chapter, "synth")`` step. A completed
+        raw WAV is reused only when its cache fingerprint matches the
+        current script and voice mapping. Otherwise each segment is checked
+        against its own text/speaker/voice fingerprint and stale clips are
+        regenerated before the chapter WAV is rebuilt.
+        Segment clips are stored at ``<out_path.parent>/chapter_NN/seg_KK.wav``
+        (1-based), and the segment WAVs are
         concatenated with the stdlib ``wave`` module into *out_path* (the
         canonical raw WAV from ``state.step_path``). A :data:`PAUSE_MS`
         silence is inserted between consecutive segments; the pause before
@@ -254,10 +317,16 @@ class KokoroEngine(TtsEngine):
         *voices* before the segment loop and records the step as done.
         """
         out_path = Path(out_path)
-        if state.is_done("audio", book, chapter, "synth"):
-            return out_path
         self._voices = dict(voices)
         segments = script["segments"]
+        chapter_fingerprint = _chapter_fingerprint(
+            type(self).__name__, script, self._voices
+        )
+        if (
+            state.is_done("audio", book, chapter, "synth")
+            and _cache_matches(out_path, chapter_fingerprint)
+        ):
+            return out_path
         seg_dir = out_path.parent / f"chapter_{chapter:02d}"
         frames: List[bytes] = []
         for index, segment in enumerate(segments, start=1):
@@ -265,10 +334,11 @@ class KokoroEngine(TtsEngine):
                 pause = scene_pause_ms if segment.get("scene_break") else pause_ms
                 frames.append(make_silence_frames(pause))
             seg_path = seg_dir / f"seg_{index:02d}.wav"
-            self.synthesize(segment["text"], segment["speaker"], seg_path)
+            _synthesize_cached_segment(self, segment, self._voices, seg_path)
             with wave.open(str(seg_path), "rb") as wav:
                 frames.append(wav.readframes(wav.getnframes()))
         _write_wav(out_path, b"".join(frames))
+        _write_cache_record(out_path, chapter_fingerprint)
         state.mark_done("audio", book, chapter, "synth")
         return out_path
 
@@ -421,11 +491,13 @@ class Qwen3TtsEngine(TtsEngine):
     ) -> Path:
         """Synthesize every segment of *script* and concatenate to *out_path*.
 
-        Runs the (is_done-guarded) ``("audio", book, chapter, "synth")``
-        step: on a completed step the existing raw WAV path is returned
-        without any model call. Otherwise each segment is synthesized in
-        order to ``<out_path.parent>/chapter_NN/seg_KK.wav`` (1-based; the
-        per-segment clip cache applies), and the segment WAVs are
+        Runs the ``("audio", book, chapter, "synth")`` step. A completed
+        raw WAV is reused only when its cache fingerprint matches the
+        current script and voice mapping. Otherwise each segment is checked
+        against its own text/speaker/voice fingerprint and stale clips are
+        regenerated before the chapter WAV is rebuilt.
+        Segment clips are stored at ``<out_path.parent>/chapter_NN/seg_KK.wav``
+        (1-based), and the segment WAVs are
         concatenated with the stdlib ``wave`` module into *out_path* (the
         canonical raw WAV from ``state.step_path``). A :data:`PAUSE_MS`
         silence is inserted between consecutive segments; the pause before
@@ -436,11 +508,17 @@ class Qwen3TtsEngine(TtsEngine):
         before the segment loop and records the step as done.
         """
         out_path = Path(out_path)
-        if state.is_done("audio", book, chapter, "synth"):
-            return out_path
         self._series_dir = Path(state.root) / "series"
         self._voices = dict(voices)
         segments = script["segments"]
+        chapter_fingerprint = _chapter_fingerprint(
+            type(self).__name__, script, self._voices
+        )
+        if (
+            state.is_done("audio", book, chapter, "synth")
+            and _cache_matches(out_path, chapter_fingerprint)
+        ):
+            return out_path
         seg_dir = out_path.parent / f"chapter_{chapter:02d}"
         frames: List[bytes] = []
         for index, segment in enumerate(segments, start=1):
@@ -448,9 +526,10 @@ class Qwen3TtsEngine(TtsEngine):
                 pause = scene_pause_ms if segment.get("scene_break") else pause_ms
                 frames.append(make_silence_frames(pause))
             seg_path = seg_dir / f"seg_{index:02d}.wav"
-            self.synthesize(segment["text"], segment["speaker"], seg_path)
+            _synthesize_cached_segment(self, segment, self._voices, seg_path)
             with wave.open(str(seg_path), "rb") as wav:
                 frames.append(wav.readframes(wav.getnframes()))
         _write_wav(out_path, b"".join(frames))
+        _write_cache_record(out_path, chapter_fingerprint)
         state.mark_done("audio", book, chapter, "synth")
         return out_path

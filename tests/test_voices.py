@@ -180,7 +180,7 @@ def test_cast_voices_narrator_always_present(tmp_path):
         "preset": NARRATOR_PRESET,
         "kokoro_voice": "am_michael",
         "qwen3_voice": "voices/narrator.wav",
-        "description": "fixed neutral narrator",
+        "description": "adult male narrator with a calm, steady delivery and a naturally low-to-mid pitch",
     }
 
 

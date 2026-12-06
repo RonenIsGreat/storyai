@@ -10,7 +10,7 @@ Produces ``output/series/voices.json`` — a mapping of character name (plus
       "narrator": {"engine": "kokoro", "preset": "SAM",
                    "kokoro_voice": "am_michael",
                    "qwen3_voice": "voices/narrator.wav",
-                   "description": "fixed neutral narrator"}
+                   "description": "adult male narrator with a calm, steady delivery and a naturally low-to-mid pitch"}
     }
 
 Each entry's ``kokoro_voice`` field holds the real Kokoro voice ID (e.g.
@@ -45,7 +45,7 @@ fixed voice first, then kept existing entries in file order, then
 re-cast existing entries in file order, then new characters in bible
 order.
 
-The narrator always gets the fixed neutral preset :data:`NARRATOR_PRESET`.
+The narrator always gets the fixed male preset :data:`NARRATOR_PRESET`.
 """
 
 from __future__ import annotations
@@ -311,7 +311,10 @@ def cast_voices(bible: dict, state: RunState) -> Dict[str, dict]:
         "preset": NARRATOR_PRESET,
         "kokoro_voice": KOKORO_PRESETS[NARRATOR_PRESET]["kokoro_voice"],
         "qwen3_voice": "voices/narrator.wav",
-        "description": "fixed neutral narrator",
+        "description": (
+            "adult male narrator with a calm, steady delivery and a "
+            "naturally low-to-mid pitch"
+        ),
     }
 
     write_json(path, mapping)

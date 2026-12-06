@@ -42,7 +42,12 @@ from .llm import LLMClient
 from .planner import Planner
 from .progress import ProgressReporter
 from .state import RunState
-from .tts import TtsEngine
+from .tts import (
+    TtsEngine,
+    _cache_matches,
+    _chapter_fingerprint,
+    _write_cache_record,
+)
 from .voices import cast_voices, create_engine
 from .writer import Writer, load_beats_yaml
 
@@ -224,26 +229,42 @@ def _audio_phase(
                     f"missing dialogue script {script_path} — "
                     "run the writing phase first"
                 )
-            if state.is_done("audio", book, chapter, "synth"):
-                raw_wav = state.step_path("audio", book, chapter, "synth")
-            else:
-                if reporter is not None:
-                    reporter.set_step("synthesize")
-                script = _read_json(script_path)
-                # Prepend the narrator announcement segments in memory only;
-                # the saved chapter_NN.script.json on disk stays untouched.
-                script["segments"] = (
-                    announcement_segments(book_title, book, chapter)
-                    + script["segments"]
-                )
+            script = _read_json(script_path)
+            # Prepend the narrator announcement segments in memory only;
+            # the saved chapter_NN.script.json on disk stays untouched.
+            script["segments"] = (
+                announcement_segments(book_title, book, chapter)
+                + script["segments"]
+            )
+            raw_wav = state.step_path("audio", book, chapter, "synth")
+            fingerprint = _chapter_fingerprint(type(engine).__name__, script, voices)
+            if reporter is not None:
+                reporter.set_step("synthesize")
+            if not (
+                state.is_done("audio", book, chapter, "synth")
+                and _cache_matches(raw_wav, fingerprint)
+            ):
+                try:
+                    previous_raw = (raw_wav.stat().st_mtime_ns, raw_wav.stat().st_size)
+                except FileNotFoundError:
+                    previous_raw = None
                 raw_wav = engine.synthesize_chapter(
                     script,
                     voices,
-                    out_path=state.step_path("audio", book, chapter, "synth"),
+                    out_path=raw_wav,
                     book=book,
                     chapter=chapter,
                     state=state,
                 )
+                _write_cache_record(raw_wav, fingerprint)
+                try:
+                    current_raw = (raw_wav.stat().st_mtime_ns, raw_wav.stat().st_size)
+                except FileNotFoundError:
+                    current_raw = None
+                if current_raw != previous_raw:
+                    # The source audio changed, so a previously encoded MP3
+                    # no longer represents this script/voice assignment.
+                    state.step_path("audio", book, chapter, "mp3").unlink(missing_ok=True)
 
             mp3_path = state.step_path("audio", book, chapter, "mp3")
             if not state.is_done("audio", book, chapter, "mp3"):

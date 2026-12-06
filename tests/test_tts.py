@@ -106,7 +106,7 @@ VOICES = {
         "preset": "SAM",
         "kokoro_voice": "am_michael",
         "qwen3_voice": "voices/narrator.wav",
-        "description": "fixed neutral narrator",
+        "description": "adult male narrator with a calm, steady delivery and a naturally low-to-mid pitch",
     },
 }
 
@@ -125,7 +125,7 @@ REAL_VOICES = {
         "preset": "SAM",
         "kokoro_voice": "am_michael",
         "qwen3_voice": "voices/narrator.wav",
-        "description": "fixed neutral narrator",
+        "description": "adult male narrator with a calm, steady delivery and a naturally low-to-mid pitch",
     },
 }
 
@@ -244,7 +244,7 @@ def test_scene_break_gets_longer_pause(tmp_path):
     assert wav_frames(out) == 2 * CLIP_FRAMES + SCENE_PAUSE_FRAMES
 
 
-def test_synthesize_chapter_resume_guard_zero_model_calls(tmp_path):
+def test_synthesize_chapter_regenerates_unfingerprinted_output(tmp_path):
     state = make_state(tmp_path)
     out = state.step_path("audio", 1, 1, "synth")
     out.parent.mkdir(parents=True)
@@ -256,8 +256,8 @@ def test_synthesize_chapter_resume_guard_zero_model_calls(tmp_path):
     result = engine.synthesize_chapter(make_script(), VOICES, out, book=1, chapter=1, state=state)
 
     assert result == out
-    assert model.texts == []
-    assert out.read_bytes() == b"raw-wav-bytes"
+    assert model.texts == ["Narration one.", "Line one.", "Narration two.", "Line two."]
+    assert wav_frames(out) == 4 * CLIP_FRAMES + PAUSE_FRAMES + SCENE_PAUSE_FRAMES + PAUSE_FRAMES
 
 
 def test_synthesize_chapter_per_segment_cache_without_state_entry(tmp_path):
@@ -389,7 +389,7 @@ def test_qwen3_synthesize_chapter_writes_wav_and_marks_done(tmp_path):
     assert len(model.calls) == 4
 
 
-def test_qwen3_synthesize_chapter_resume_skips_model(tmp_path):
+def test_qwen3_synthesize_chapter_regenerates_unfingerprinted_output(tmp_path):
     state = make_state(tmp_path)
     out = state.step_path("audio", 1, 1, "synth")
     out.parent.mkdir(parents=True)
@@ -404,9 +404,33 @@ def test_qwen3_synthesize_chapter_resume_skips_model(tmp_path):
     result = engine.synthesize_chapter(make_script(), VOICES, out, book=1, chapter=1, state=state)
 
     assert result == out
-    assert model.calls == []
-    assert voice_model.design_calls == []
-    assert out.read_bytes() == b"raw-wav-bytes"
+    assert len(model.calls) == 4
+    assert len(voice_model.design_calls) == 2
+    assert wav_frames(out) == 4 * CLIP_FRAMES + PAUSE_FRAMES + SCENE_PAUSE_FRAMES + PAUSE_FRAMES
+
+
+def test_qwen3_changed_speaker_regenerates_only_that_segment(tmp_path):
+    state = make_state(tmp_path)
+    model = FakeQwenModel()
+    voice_model = FakeVoiceModel()
+    engine = Qwen3TtsEngine(
+        make_config(tts_engine="qwen3tts"), model=model, voice_model=voice_model
+    )
+    out = state.step_path("audio", 1, 1, "synth")
+    script = make_script()
+    engine.synthesize_chapter(script, VOICES, out, book=1, chapter=1, state=state)
+    assert len(model.calls) == 4
+
+    changed_script = make_script()
+    changed_script["segments"][1]["speaker"] = "narrator"
+    engine.synthesize_chapter(
+        changed_script, VOICES, out, book=1, chapter=1, state=state
+    )
+
+    assert len(model.calls) == 5
+    assert model.calls[-1]["text"] == "Line one."
+    assert model.calls[-1]["ref_audio"].endswith("narrator.wav")
+    assert len(voice_model.design_calls) == 2
 
 
 def test_qwen3_resamples_to_sample_rate(tmp_path):
