@@ -157,8 +157,30 @@ def _synthesize_cached_segment(
         # Existing audio without matching metadata came from an older run,
         # text, speaker assignment, or voice mapping. Force regeneration.
         seg_path.unlink(missing_ok=True)
+        reporter = getattr(engine, "_progress_reporter", None)
+        units = max(len(segment["text"]), 1)
+        if reporter is not None:
+            reporter.begin_work_unit(units)
         engine.synthesize(segment["text"], segment["speaker"], seg_path)
         _write_cache_record(seg_path, fingerprint)
+        if reporter is not None:
+            reporter.finish_work_unit()
+
+
+def _pending_segment_units(
+    engine_name: str,
+    segments: List[dict],
+    voices: Dict[str, dict],
+    seg_dir: Path,
+) -> int:
+    """Count text characters in segments that will need fresh synthesis."""
+    pending = 0
+    for index, segment in enumerate(segments, start=1):
+        seg_path = seg_dir / f"seg_{index:02d}.wav"
+        fingerprint = _segment_fingerprint(engine_name, segment, voices)
+        if not _cache_matches(seg_path, fingerprint):
+            pending += max(len(segment["text"]), 1)
+    return pending
 
 
 def make_silence_frames(ms: int, rate: int = SAMPLE_RATE) -> bytes:
@@ -357,6 +379,22 @@ class KokoroEngine(TtsEngine):
         ):
             return out_path
         seg_dir = out_path.parent / f"chapter_{chapter:02d}"
+        work_units = _pending_segment_units(
+            type(self).__name__, segments, self._voices, seg_dir
+        )
+        if self._progress_reporter is not None:
+            startup = 20.0 if work_units and self._model is None else 0.0
+            self._progress_reporter.start_work(
+                work_units,
+                unit="chars",
+                default_rate=15.0,
+                startup_seconds=startup,
+            )
+        if work_units and self._model is None:
+            _report_progress(self, "Loading Kokoro speech model…")
+            self._load_model()
+        if self._progress_reporter is not None:
+            self._progress_reporter.finish_work_startup()
         frames: List[bytes] = []
         for index, segment in enumerate(segments, start=1):
             if index > 1:
@@ -569,6 +607,25 @@ class Qwen3TtsEngine(TtsEngine):
         ):
             return out_path
         seg_dir = out_path.parent / f"chapter_{chapter:02d}"
+        work_units = _pending_segment_units(
+            type(self).__name__, segments, self._voices, seg_dir
+        )
+        if self._progress_reporter is not None:
+            startup = (
+                120.0
+                if work_units and (self._model is None or self._voice_model is None)
+                else 0.0
+            )
+            self._progress_reporter.start_work(
+                work_units,
+                unit="chars",
+                default_rate=5.0,
+                startup_seconds=startup,
+            )
+        if work_units and (self._model is None or self._voice_model is None):
+            self._load_models()
+        if self._progress_reporter is not None:
+            self._progress_reporter.finish_work_startup()
         frames: List[bytes] = []
         for index, segment in enumerate(segments, start=1):
             if index > 1:

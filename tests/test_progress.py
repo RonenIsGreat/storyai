@@ -272,3 +272,21 @@ def test_chapter_transitions_print_separator(tmp_path):
     reporter.set_chapter(2, 3)
 
     assert any("-" * 56 in batch for batch in console.prints)
+
+
+def test_synthesis_eta_uses_chars_and_refines_after_a_segment(tmp_path, monkeypatch):
+    import storyai.progress as progress_mod
+
+    times = iter([0.0, 1.0, 2.0, 3.0])
+    monkeypatch.setattr(progress_mod.time, "monotonic", lambda: next(times))
+    reporter = ProgressReporter(root=tmp_path, console=DummyConsole())
+    reporter.set_step("synthesize")
+    reporter.start_work(100, unit="chars", default_rate=5.0)
+
+    assert reporter.eta_seconds() == pytest.approx(20.0)
+    assert "Rate: 5.0 chars/s" in reporter.render_text()
+
+    reporter.begin_work_unit(20)
+    reporter.finish_work_unit()
+
+    assert reporter.eta_seconds() == pytest.approx(8.0)

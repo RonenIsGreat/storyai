@@ -276,6 +276,9 @@ def _audio_phase(
                     # The source audio changed, so a previously encoded MP3
                     # no longer represents this script/voice assignment.
                     state.step_path("audio", book, chapter, "mp3").unlink(missing_ok=True)
+            elif reporter is not None:
+                reporter.start_work(0, unit="chars")
+                reporter.set_detail("Using cached chapter audio")
 
             mp3_path = state.step_path("audio", book, chapter, "mp3")
             if not state.is_done("audio", book, chapter, "mp3"):

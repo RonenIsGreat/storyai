@@ -100,6 +100,18 @@ class ProgressReporter:
         self._rate_explicit: bool = False  # True once set_rate() was called
         self._start_time: Optional[float] = None  # wall-clock monotonic start
         self._rate_words: int = 0  # excludes words loaded from cached chapters
+        self._work_total_units: Optional[int] = None
+        self._work_completed_units = 0
+        self._work_current_units = 0
+        self._work_current_started: Optional[float] = None
+        self._work_rate: Optional[float] = None
+        self._work_default_rate = 5.0
+        self._work_unit = "chars"
+        self._work_startup_seconds = 0.0
+        self._work_startup_started: Optional[float] = None
+        self._work_startup_done = True
+        self._work_measured_units = 0
+        self._work_measured_seconds = 0.0
         self.finished: bool = False
 
     # ------------------------------------------------------------------
@@ -191,6 +203,50 @@ class ProgressReporter:
         self._rate_explicit = True
         self._refresh()
 
+    def start_work(
+        self,
+        total_units: int,
+        *,
+        unit: str = "chars",
+        default_rate: float = 5.0,
+        startup_seconds: float = 0.0,
+    ) -> None:
+        """Start an estimated-work task such as TTS character synthesis."""
+        self._work_total_units = max(0, total_units)
+        self._work_completed_units = 0
+        self._work_current_units = 0
+        self._work_current_started = None
+        self._work_unit = unit
+        self._work_default_rate = max(default_rate, 0.01)
+        self._work_rate = self._work_rate or self._work_default_rate
+        self._work_startup_seconds = max(0.0, startup_seconds)
+        self._work_startup_started = time.monotonic()
+        self._work_startup_done = self._work_startup_seconds == 0
+        self._refresh()
+
+    def finish_work_startup(self) -> None:
+        """Mark model initialization complete for the active work task."""
+        self._work_startup_done = True
+        self._refresh()
+
+    def begin_work_unit(self, units: int) -> None:
+        """Begin timing one synthesis segment."""
+        self._work_current_units = max(0, units)
+        self._work_current_started = time.monotonic()
+        self._refresh()
+
+    def finish_work_unit(self) -> None:
+        """Finish a synthesis segment and refine the observed work rate."""
+        if self._work_current_started is not None:
+            elapsed = max(time.monotonic() - self._work_current_started, 0.001)
+            self._work_measured_units += self._work_current_units
+            self._work_measured_seconds += elapsed
+            self._work_rate = self._work_measured_units / self._work_measured_seconds
+        self._work_completed_units += self._work_current_units
+        self._work_current_units = 0
+        self._work_current_started = None
+        self._refresh()
+
     def finish(self) -> None:
         """Mark the run finished, log it, and stop the live display."""
         self.finished = True
@@ -223,6 +279,23 @@ class ProgressReporter:
         ETA = max(0, total_words - words) / words/s.
         """
         if self.finished:
+            return 0.0
+        if self.step == "synthesize" and self._work_total_units is not None:
+            remaining = max(0, self._work_total_units - self._work_completed_units)
+            rate = max(self._work_rate or self._work_default_rate, 0.01)
+            current_remaining = 0.0
+            future_units = remaining
+            if self._work_current_started is not None:
+                future_units = max(0, remaining - self._work_current_units)
+                expected_current = self._work_current_units / rate
+                elapsed_current = time.monotonic() - self._work_current_started
+                current_remaining = max(0.0, expected_current - elapsed_current)
+            seconds = current_remaining + future_units / rate
+            if not self._work_startup_done and self._work_startup_started is not None:
+                startup_elapsed = time.monotonic() - self._work_startup_started
+                seconds += max(0.0, self._work_startup_seconds - startup_elapsed)
+            if remaining > 0 or not self._work_startup_done:
+                return max(1.0, seconds)
             return 0.0
         if self.step is not None and self.step != "write_scene":
             return None
@@ -267,7 +340,13 @@ class ProgressReporter:
         words_line = str(self.words)
         if self.total_words is not None:
             words_line += f" / {self.total_words}"
-        rate_line = f"{self.rate:.1f} tok/s" if self.rate is not None else "--"
+        if self.step == "synthesize" and self._work_total_units:
+            rate = self._work_rate or self._work_default_rate
+            rate_line = f"{rate:.1f} {self._work_unit}/s"
+        elif self.step == "synthesize":
+            rate_line = "--"
+        else:
+            rate_line = f"{self.rate:.1f} tok/s" if self.rate is not None else "--"
         return "\n".join(
             [
                 book_line,
