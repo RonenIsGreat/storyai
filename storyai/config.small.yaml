@@ -6,14 +6,50 @@
 # Short LitRPG adventure to test worldbuilding, progression,
 # game mechanics, humour and character development.
 
-premise: "When ordinary office worker Daniel Hayes wakes up on a cold stone floor, he discovers that Earth has been transformed into a massive multiplayer survival game. A mysterious system announces that humanity has entered its first dungeon trial. Everyone receives a character class, a status window and a chance to survive. Daniel receives an apparently useless class: Unregistered. While other players gain powerful combat abilities, Daniel discovers that his strange class allows him to see glitches in the game's rules. With monsters hunting players, mysterious administrators watching their every move, and increasingly dangerous challenges ahead, Daniel must learn to exploit the system before the system decides to delete him."
+premise: >-
+  When ordinary office worker Daniel Hayes wakes on a cold stone floor, he
+  discovers that Earth has been turned into a massive multiplayer survival
+  game. A mysterious system announces humanity's first dungeon trial. People
+  receive classes, status windows, and a chance to survive. Daniel gets the
+  apparently useless class Unregistered, which lets him spot glitches in the
+  game's rules. The trials grow stranger and more dangerous, while bizarre
+  creatures, absurd game rules, and unseen administrators turn survival into
+  a spectacle made for an audience's entertainment. The trials are designed
+  to be bizarre and outrageous, and even powerful loot can come with ridiculous
+  or humiliating requirements—for example, a potent magic ring that only
+  works when attached to Daniel's penis. Daniel must exploit the system to stay alive and uncover who
+  made Earth part of the game, how they did it, and why humanity was chosen.
+  Each book should reveal meaningful clues and complications, while keeping
+  some answers back. Across the three-book series, build toward a surprising
+  but well-earned ending that explains the transformation, resolves the
+  central mystery, and gives Daniel's choices lasting consequences.
 genre: LitRPG, GameLit, fantasy, action adventure
-tone: darkly humorous, fast-paced, entertaining, suspenseful, occasionally brutal
-audience: adult readers of progression fantasy and LitRPG
+tone: >-
+  Fast-paced, suspenseful, bizarre, and very irreverent, with frequent adult,
+  crude, dark, and deliberately offensive jokes. Use sharp satire, taboo
+  absurdity, gallows humor, petty insults, adult sexual humor, and comic
+  reversals, balanced with real danger and emotional stakes. Make clear that
+  the game stages its bizarre trials for an audience's entertainment. Let
+  rewards be genuinely useful but sometimes ridiculous or humiliating to use;
+  lean into awkward situations like a powerful magic ring that must be
+  attached to Daniel's penis. Keep sexual jokes comedic rather than graphic.
+  Keep the humor original to this series;
+  do not imitate any specific author or book. Let jokes arise from Daniel's
+  point of view, character clashes, and the ridiculous logic of the game.
+  Keep prose plain, direct, conversational, and in everyday contemporary
+  English. Prefer familiar words and clear, mostly short sentences. Avoid
+  ornate, poetic, academic, or overly formal wording and elaborate metaphors.
+audience: adult readers of LitRPG and progression fantasy who enjoy irreverent,
+  edgy humor, bizarre situations, and clear, accessible prose
 num_books: 1
 chapters_per_book: 3
 words_per_chapter: 600
-pov: third person limited
+pov: >-
+  First-person narration in Daniel Hayes's voice. Daniel tells the story as
+  "I" and "me," using his own direct, conversational perspective. Keep the
+  narration within what Daniel sees, hears, thinks, remembers, or can
+  reasonably infer. Never switch to another character's private thoughts or
+  to events Daniel cannot perceive.
 llm_url: "http://localhost:5002/v1"
 tts_engine: qwen3tts        # kokoro | qwen3tts
 avoid_phrases:
