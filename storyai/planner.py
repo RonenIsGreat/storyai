@@ -248,7 +248,7 @@ Respond with a JSON object with EXACTLY these top-level keys:
 - "characters": a list of character objects for the main cast (at least one character). Each character object MUST have:
   - "name": the character's name (non-empty string)
   - "role": their role in the story (protagonist, antagonist, mentor, ...)
-  - "voice_description": a non-empty string describing how this character sounds when speaking (diction, rhythm, habits, catchphrases); it will be used later to synthesize their voice
+  - "voice_description": a non-empty string describing this character's recognizable vocal identity (gender presentation, pitch, timbre, accent, diction, and rhythm), plus how their voice changes with emotion. Give concrete delivery cues for several emotions such as excitement, anger, fear, sadness, and sarcasm (for example pitch, pace, volume, and vocal texture). Make the character sound emotionally engaged rather than flat while keeping the same recognizable voice. This description will guide Qwen3-TTS voice design.
 If the premise includes a game, system, or other entity that speaks or sends messages, include that entity as a named character with its own role and voice_description so its dialogue can use a distinct voice.
 Extra keys per character (age, appearance, wants, fears, arc) are allowed."""
         )

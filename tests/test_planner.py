@@ -167,6 +167,8 @@ def test_series_bible_saves_artifact_and_marks_done(tmp_path):
     assert "atmospheric" in prompt
     assert "adult readers" in prompt
     assert "third person limited" in prompt
+    assert "how their voice changes with emotion" in prompt
+    assert "pitch, pace, volume, and vocal texture" in prompt
 
 
 def test_series_bible_retries_when_voice_description_missing(tmp_path):

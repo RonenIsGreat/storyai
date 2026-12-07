@@ -73,9 +73,13 @@ QWEN_VOICEDESIGN_MODEL_ID = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
 #: The Qwen3-TTS Base checkpoint (clones a voice from a reference clip).
 QWEN_BASE_MODEL_ID = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 
-#: The fixed sample line used both as the VoiceDesign ``text`` and as the
-#: clone ``ref_text`` for every designed reference clip.
-QWEN_REFERENCE_TEXT = "It was a quiet morning."
+#: The fixed, varied sample used both as VoiceDesign ``text`` and clone
+#: ``ref_text``. The persona instruction shapes the timbre; this sample gives
+#: the cloned reference a few natural shifts in emotional delivery.
+QWEN_REFERENCE_TEXT = (
+    "Wait, what? That's wonderful! No, stay back! I... I'm sorry. "
+    "I didn't mean to hurt you."
+)
 
 
 def _cache_fingerprint(value: Any) -> str:
