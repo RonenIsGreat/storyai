@@ -354,6 +354,18 @@ class Writer:
             and character["name"].strip()
         ]
         narration_speaker = _first_person_protagonist(cfg, bible) or "narrator"
+        game_speakers = [
+            character["name"]
+            for character in characters
+            if isinstance(character, dict)
+            and isinstance(character.get("name"), str)
+            and any(
+                marker in " ".join(
+                    str(character.get(field, "")) for field in ("name", "role")
+                ).casefold()
+                for marker in ("game", "system", "moderator", "announcer", "administrator")
+            )
+        ]
 
         # 5. The beat. 6. Target length. Speaker metadata is generated
         # together with the scene so the TTS script needs no later inference.
@@ -382,9 +394,14 @@ class Writer:
             + ", ".join(character_names)
             + ". For narration, speaker must be exactly "
             + repr(narration_speaker)
-            + ". Keep unspoken thoughts, quoted emphasis, and visible game text "
-            + "inside narration blocks; only words actually spoken by a person "
-            + "belong in dialogue blocks. Dialogue text must not include the "
+            + ". Treat direct messages emitted by the game or system, including "
+            + "announcements and text displayed in game windows, as dialogue "
+            + "spoken by the matching game/system cast character. Use an exact "
+            + "name from this list: "
+            + (", ".join(game_speakers) if game_speakers else "the cast member identified as the game/system voice")
+            + ". Keep Daniel's descriptions, reactions, and unspoken thoughts "
+            + "as narration. Only words emitted by another character or the "
+            + "game/system belong in dialogue blocks. Dialogue text must not include the "
             + "outer quotation marks; the renderer adds them. Use break_before "
             + "to mark paragraph breaks; set it false when narration directly "
             + "continues around a spoken line, such as '"

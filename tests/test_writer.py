@@ -280,6 +280,38 @@ def test_scene_prompt_earlier_chapters_uses_prior_summaries(tmp_path):
     assert "Chapter 1: Mara trims the dying wick." in prompt1
 
 
+def test_game_message_uses_game_character_voice_in_script(tmp_path):
+    llm = Mock()
+    system_name = "The Moderator (Entity 0)"
+    llm.complete.side_effect = [
+        scene_json("[WELCOME TO THE GAME]", system_name, "dialogue"),
+        scene_json("I stared at the glowing window.", "narrator"),
+        scene_json("I looked for an exit.", "narrator"),
+    ]
+    writer, state = make_writer(tmp_path, llm)
+    bible = valid_bible()
+    bible["characters"].append({
+        "name": system_name,
+        "role": "game system moderator",
+        "voice_description": "Bright, artificial, relentlessly cheerful announcement voice.",
+    })
+
+    writer.write_chapter(1, 1, outline_entry(beats3()), bible)
+
+    script = json.loads(
+        state.step_path("dialogue", 1, 1, "script").read_text(encoding="utf-8")
+    )
+    assert script["segments"][0] == {
+        "speaker": system_name,
+        "text": "[WELCOME TO THE GAME]",
+        "kind": "dialogue",
+        "scene_break": True,
+    }
+    first_prompt = llm.complete.call_args_list[0].args[0]
+    assert "text displayed in game windows, as dialogue" in first_prompt
+    assert system_name in first_prompt
+
+
 # ---------------------------------------------------------------------------
 # Chapter file accumulation
 # ---------------------------------------------------------------------------

@@ -249,6 +249,7 @@ Respond with a JSON object with EXACTLY these top-level keys:
   - "name": the character's name (non-empty string)
   - "role": their role in the story (protagonist, antagonist, mentor, ...)
   - "voice_description": a non-empty string describing how this character sounds when speaking (diction, rhythm, habits, catchphrases); it will be used later to synthesize their voice
+If the premise includes a game, system, or other entity that speaks or sends messages, include that entity as a named character with its own role and voice_description so its dialogue can use a distinct voice.
 Extra keys per character (age, appearance, wants, fears, arc) are allowed."""
         )
 
