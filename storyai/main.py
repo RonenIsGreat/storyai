@@ -424,9 +424,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             total_words=config.total_chapters * config.words_per_chapter,
             on_update=dashboard.update,
         )
-        reporter.start(config.num_books, config.total_chapters)
         print(f"Progress dashboard: {dashboard_url}")
         _open_dashboard(dashboard_url)
+        reporter.start(config.num_books, config.total_chapters)
         try:
             run_pipeline(
                 config, state, llm, engine, reporter=reporter, export=args.export
