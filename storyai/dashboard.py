@@ -38,7 +38,7 @@ footer{font-size:12px;color:#6f7f93;text-align:center;margin-top:16px}@media(max
 </section><footer>Read-only local monitor · refreshes every second</footer></main>
 <script>
 const $=id=>document.getElementById(id), number=n=>new Intl.NumberFormat().format(n);
-function elapsed(seconds){if(seconds==null)return '—';let s=seconds,h=Math.floor(s/3600),m=Math.floor(s%3600/60),r=s%60;return h?`${h}h ${String(m).padStart(2,'0')}m`:m?`${m}m ${String(r).padStart(2,'0')}s`:`${r}s`}
+function elapsed(seconds){if(seconds==null)return '—';let s=Math.floor(seconds),h=Math.floor(s/3600),m=Math.floor(s%3600/60),r=s%60;return h?`${h}h ${String(m).padStart(2,'0')}m`:m?`${m}m ${String(r).padStart(2,'0')}s`:`${r}s`}
 function eta(seconds){if(seconds==null)return '—';let s=Math.floor(seconds),h=Math.floor(s/3600),m=Math.floor(s%3600/60),r=s%60;return h?`${h}h ${String(m).padStart(2,'0')}m`:m?`${m}m ${String(r).padStart(2,'0')}s`:`${r}s`}
 function draw(p){$('step').textContent=p.step_label||'Waiting';$('activity').textContent=p.activity||'No detailed activity right now.';$('book').textContent=p.book?`Book ${p.book} of ${p.books||'—'}`:'Book —';$('chapter').textContent=p.chapter?`Chapter ${p.chapter} of ${p.chapters||'—'}`:'Chapter —';
 $('updated').textContent=p.updated?`Updated ${new Date(p.updated).toLocaleString()}`:'—';$('metric').textContent=p.metric_label||'Step progress';$('scope').textContent=p.metric_scope?`· ${p.metric_scope}`:'';

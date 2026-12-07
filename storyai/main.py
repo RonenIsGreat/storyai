@@ -383,7 +383,7 @@ def ping(config: Config) -> str:
 
 
 def _open_dashboard(url: str) -> None:
-    """Open the opt-in dashboard in the default browser when available."""
+    """Open the progress dashboard in the default browser when available."""
     try:
         if not webbrowser.open(url, new=2):
             print("Could not open a browser automatically; use the URL above.")
@@ -409,11 +409,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         default="m4b",
         help="legacy: no effect (combined file removed)",
     )
-    run_cmd.add_argument(
-        "--dashboard",
-        action="store_true",
-        help="serve a live progress dashboard on localhost",
-    )
     write = sub.add_parser("write", help="write one chapter from a beats file")
     write.add_argument("--beats", type=Path, required=True, help="beats YAML file")
     write.add_argument("--book", type=int, default=1)
@@ -425,11 +420,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         choices=("m4b", "mp3"),
         default="m4b",
         help="legacy: no effect (combined file removed)",
-    )
-    audio.add_argument(
-        "--dashboard",
-        action="store_true",
-        help="serve a live progress dashboard on localhost",
     )
     sub.add_parser("ping", help="ping the LLM")
     args = parser.parse_args(argv)
@@ -453,16 +443,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         engine = create_engine(config)
         if args.command == "audio":
-            dashboard = ProgressDashboard() if args.dashboard else None
-            dashboard_url = dashboard.start() if dashboard else None
+            dashboard = ProgressDashboard()
+            dashboard_url = dashboard.start()
             reporter = ProgressReporter(
                 root=state.root,
                 total_words=config.total_chapters * config.words_per_chapter,
-                on_update=dashboard.update if dashboard else None,
+                on_update=dashboard.update,
             )
-            if dashboard_url:
-                print(f"Progress dashboard: {dashboard_url}")
-                _open_dashboard(dashboard_url)
+            print(f"Progress dashboard: {dashboard_url}")
+            _open_dashboard(dashboard_url)
             reporter.start(config.num_books, config.total_chapters)
             try:
                 _audio_phase(
@@ -473,24 +462,21 @@ def main(argv: Optional[List[str]] = None) -> int:
                 reporter.close()
                 raise
             finally:
-                if dashboard:
-                    dashboard.stop()
+                dashboard.stop()
             return 0
 
         # run
         llm = LLMClient(config.llm_url)
-        dashboard = ProgressDashboard() if args.dashboard else None
-        dashboard_url = dashboard.start() if dashboard else None
-        reporter = None
-        if dashboard:
-            reporter = ProgressReporter(
-                root=state.root,
-                total_words=config.total_chapters * config.words_per_chapter,
-                on_update=dashboard.update,
-            )
-            reporter.start(config.num_books, config.total_chapters)
-            print(f"Progress dashboard: {dashboard_url}")
-            _open_dashboard(dashboard_url)
+        dashboard = ProgressDashboard()
+        dashboard_url = dashboard.start()
+        reporter = ProgressReporter(
+            root=state.root,
+            total_words=config.total_chapters * config.words_per_chapter,
+            on_update=dashboard.update,
+        )
+        reporter.start(config.num_books, config.total_chapters)
+        print(f"Progress dashboard: {dashboard_url}")
+        _open_dashboard(dashboard_url)
         try:
             run_pipeline(
                 config, state, llm, engine, reporter=reporter, export=args.export
@@ -500,8 +486,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 reporter.close()
             raise
         finally:
-            if dashboard:
-                dashboard.stop()
+            dashboard.stop()
         return 0
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         print(f"error: {exc}", file=sys.stderr)
