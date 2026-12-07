@@ -1,8 +1,6 @@
 # StoryAI dependencies (Python 3.11).
 #
-# `kokoro` is the kokoro-pytorch distribution (Kokoro TTS engine with its
-# preset voice list). Qwen3-TTS is the default engine (`qwen-tts` package);
-# Kokoro remains available as `tts_engine: kokoro`.
+# Qwen3-TTS uses the `qwen-tts` package.
 # ffmpeg is used via subprocess (ffmpeg-python is NOT required); make sure
 # an ffmpeg binary is on PATH for the audio assembly step.
 #
@@ -12,14 +10,10 @@
 # dependency is ==-pinned and hashed, requests absent, every lock line
 # pinned and hashed). Install from the lock with
 #   pip install --require-hashes -r requirements.lock.txt
-# NOTE (S2, 2026-12-03): lock generation is currently BLOCKED in this
-# environment — kokoro pins numpy==1.26.4, which has no cp315 wheel, and
-# the sdist build fails (no C compiler). Regenerate the lock once
-# kokoro/numpy can resolve (e.g. on Python 3.11 or with a C toolchain);
-# it must also be regenerated once `qwen-tts` resolves in this environment.
+# NOTE: Regenerate the lock when all Qwen3-TTS dependencies resolve in the
+# target Python environment, then run scripts/check_lockfile.py.
 # Re-run scripts/check_lockfile.py after regenerating.
 openai>=1.30
 PyYAML>=6.0
 rich>=13.0
-kokoro>=0.7
 qwen-tts>=0.1.1

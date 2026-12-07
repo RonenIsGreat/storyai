@@ -8,12 +8,12 @@ a full series.
 
 | Requirement                    | Why                      | Notes                                                                                                                                                                                                                    |
 | ------------------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Python 3.11**                | Interpreter + venv       | **Use Python 3.11 specifically** (e.g. `py -3.11`): `kokoro` pins `numpy==1.26.4`, which has no wheel for newer Pythons and its source build needs a C toolchain; 3.11 is the tested runtime. (The dev machine's 3.15.2 venv can run everything *except* the audio phase.) |
+| **Python 3.11**                | Interpreter + venv       | Recommended runtime for the Qwen3-TTS and PyTorch dependency stack. |
 | **ffmpeg** (on `PATH`)         | Per-chapter MP3 encode (loudness normalization) | Used via subprocess only — no `ffmpeg-python` package. Check with `ffmpeg -version`.                                                                                                                                     |
 | **A local LLM server**         | Writing phase            | Any OpenAI-compatible endpoint; the reference setup is **KoboldCpp** serving `/v1/chat/completions` on port 5001.                                                                                                        |
 | **A GGUF model** for KoboldCpp | The actual writer        | Your choice; a mid-size instruct-style model works well for structured JSON output.                                                                                                                                      |
 
-Everything else (PyYAML, rich, openai, kokoro) is installed by pip.
+PyYAML, rich, openai, and Qwen3-TTS are installed by pip.
 
 ## 1. Create the venv and install
 
@@ -40,9 +40,8 @@ driver current. See [PyTorch's install selector](https://pytorch.org/get-started
 for the current supported CUDA wheel options.
 
 `requirements.txt` is the dependency floor (`openai`, `PyYAML`, `rich`,
-`kokoro`). For a reproducible hash-pinned install you can use the
-lockfile — **note: `requirements.lock.txt` does not exist yet** (its
-generation is blocked on the numpy/kokoro wheel issue above); once it
+`qwen-tts`). For a reproducible hash-pinned install you can use the
+lockfile — **note: `requirements.lock.txt` does not exist yet**; once it
 exists, install with:
 
 ```powershell
@@ -73,7 +72,6 @@ Edit `storyai/config.yaml`:
 | `words_per_chapter` | Target words per chapter (positive int)    | `3000`                              |
 | `pov`               | Point of view                              | `third person limited`              |
 | `llm_url`           | Local LLM endpoint, `http(s)://...`        | `http://localhost:5001/v1`          |
-| `tts_engine`        | `qwen3tts` (default) or `kokoro`           | `qwen3tts`                          |
 | `avoid_phrases`     | *(optional)* style rules the writer avoids | list of strings                     |
 
 `llm_url` is the `/v1` root — the client appends `/chat/completions`
@@ -145,8 +143,8 @@ batch file uses `.venv\Scripts\python.exe` and `storyai/config.yaml`.
 
 - **Writing phase** needs the LLM server up.
 - **Audio phase** needs no LLM (close KoboldCpp so the TTS model never
-  shares GPU memory with it), but needs `kokoro` installed and `ffmpeg`
-  on `PATH`.
+  shares GPU memory with it), but needs `qwen-tts`, CUDA-enabled PyTorch
+  for GPU synthesis, and `ffmpeg` on `PATH`.
 - **Resume is automatic:** every step writes its artifact atomically and
   records completion in `output/state.json`; a rerun re-scans and resumes
   at the first incomplete step. A completed rerun makes zero LLM calls
@@ -195,11 +193,10 @@ after finalization does not redo the book.
 
 | Symptom                                                                  | Cause / fix                                                                                                                          |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `error: kokoro is not installed; install it with: pip install kokoro`    | Audio phase without the `kokoro` package. Install it — on Python 3.11 (newer Pythons have no numpy wheel; see "What you need"). |
 | `error: ... connection refused ...` / ping times out                     | LLM server not running or wrong port. Start KoboldCpp, check `llm_url` (should end in `/v1`).                                        |
 | `ModuleNotFoundError: No module named 'openai'`                          | The venv is missing `openai` — `pip install -r requirements.txt` inside it.                                                          |
 | `ffmpeg` not found during assembly                                       | Install ffmpeg and make sure it is on `PATH` (`ffmpeg -version`).                                                                    |
-| `error: qwen-tts is not installed; install it with: pip install qwen-tts` | Audio phase without the `qwen-tts` package (the default `qwen3tts` engine). Install it with `pip install qwen-tts`, or use `tts_engine: kokoro`. |
+| `error: qwen-tts is not installed; install it with: pip install qwen-tts` | Audio phase without Qwen3-TTS. Install it with `pip install qwen-tts`. |
 | `error: prior book ledger is corrupt: ...` (or similar "corrupt" errors) | An artifact on disk failed validation. Inspect or delete the named file **and** its `state.json` entry, then re-run.                 |
 | `PermissionError [WinError 5]` on a random test during `pytest`          | Known environmental Windows file-locking flake in `atomic_write` (antivirus/`.tmp` lock). Re-run the test once; it passes.           |
 | `error: bible.json missing — run the writing phase first`                | You ran `audio` before the writing phase produced the bible. Run `run` (or the writing phase) first.                                 |

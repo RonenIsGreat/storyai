@@ -17,7 +17,6 @@ VALID = {
     "words_per_chapter": 3000,
     "pov": "third person limited",
     "llm_url": "http://localhost:5001/v1",
-    "tts_engine": "kokoro",
 }
 
 
@@ -41,7 +40,6 @@ def test_valid_config_loads_and_round_trips(tmp_path):
     assert cfg.words_per_chapter == 3000
     assert cfg.pov == VALID["pov"]
     assert cfg.llm_url == VALID["llm_url"]
-    assert cfg.tts_engine == "kokoro"
     assert cfg.avoid_phrases == ("suddenly",)
     assert cfg.total_chapters == 72
 
@@ -58,10 +56,9 @@ def test_avoid_phrases_defaults_to_empty(tmp_path):
     assert cfg.avoid_phrases == ()
 
 
-@pytest.mark.parametrize("engine", ["gpt", "Kokoro", "", None])
-def test_bad_tts_engine_rejected(tmp_path, engine):
-    data = dict(VALID, tts_engine=engine)
-    with pytest.raises(ConfigError, match="tts_engine"):
+def test_removed_tts_engine_setting_rejected(tmp_path):
+    data = dict(VALID, tts_engine="legacy")
+    with pytest.raises(ConfigError, match="tts_engine.*no longer supported"):
         Config.load(write_config(tmp_path, data))
 
 

@@ -5,7 +5,6 @@ validates the values:
 
 - ``num_books`` / ``chapters_per_book`` / ``words_per_chapter`` must be
   positive integers;
-- ``tts_engine`` must be one of ``kokoro`` or ``qwen3tts``;
 - ``llm_url`` must start with ``http://`` or ``https://``;
 - missing required keys raise :class:`ConfigError`.
 
@@ -21,9 +20,6 @@ from typing import Any, Dict, Tuple
 
 import yaml
 
-#: TTS engines supported by the pipeline.
-KNOWN_TTS_ENGINES = ("kokoro", "qwen3tts")
-
 #: Keys that must be present in the YAML file.
 REQUIRED_KEYS = (
     "premise",
@@ -35,7 +31,6 @@ REQUIRED_KEYS = (
     "words_per_chapter",
     "pov",
     "llm_url",
-    "tts_engine",
 )
 
 
@@ -56,7 +51,6 @@ class Config:
     words_per_chapter: int
     pov: str
     llm_url: str
-    tts_engine: str
     avoid_phrases: Tuple[str, ...] = ()
 
     @classmethod
@@ -75,6 +69,12 @@ class Config:
                 f"got {type(raw).__name__}"
             )
 
+        if "tts_engine" in raw:
+            raise ConfigError(
+                "config key 'tts_engine' is no longer supported; "
+                "StoryAI uses Qwen3-TTS"
+            )
+
         missing = [key for key in REQUIRED_KEYS if key not in raw]
         if missing:
             raise ConfigError(f"missing required config key(s): {', '.join(missing)}")
@@ -90,13 +90,6 @@ class Config:
                 raise ConfigError(
                     f"config key {key!r} must be a positive integer, got {value!r}"
                 )
-
-        tts_engine = raw["tts_engine"]
-        if not isinstance(tts_engine, str) or tts_engine not in KNOWN_TTS_ENGINES:
-            raise ConfigError(
-                f"config key 'tts_engine' must be one of "
-                f"{', '.join(KNOWN_TTS_ENGINES)}, got {tts_engine!r}"
-            )
 
         llm_url = raw["llm_url"]
         if not (llm_url.startswith("http://") or llm_url.startswith("https://")):
@@ -125,7 +118,6 @@ class Config:
             words_per_chapter=raw["words_per_chapter"],
             pov=raw["pov"],
             llm_url=raw["llm_url"],
-            tts_engine=tts_engine,
             avoid_phrases=tuple(avoid_phrases),
         )
 

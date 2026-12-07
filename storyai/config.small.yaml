@@ -51,7 +51,6 @@ pov: >-
   reasonably infer. Never switch to another character's private thoughts or
   to events Daniel cannot perceive.
 llm_url: "http://localhost:5002/v1"
-tts_engine: qwen3tts        # kokoro | qwen3tts
 avoid_phrases:
   - "suddenly"
   - "all of a sudden"

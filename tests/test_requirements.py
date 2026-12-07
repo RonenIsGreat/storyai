@@ -9,11 +9,9 @@ lockfile requirements.lock.txt:
   ==-pin and at least one hash, must not contain requests, and every
   non-comment, non-header line must be ==-pinned and hashed (S2).
 
-The lockfile test skips (with a recorded reason) while the lock is missing:
-its generation is blocked in this environment (kokoro -> numpy==1.26.4 has
-no cp315 wheel and no C compiler is available to build the sdist), so the
-shared full-suite gate must not go red on an environmental block. The skip
-is lifted automatically as soon as requirements.lock.txt exists.
+The lockfile test skips with a recorded reason while the optional generated
+lockfile is absent. The skip is lifted automatically when the lockfile is
+created.
 """
 
 from __future__ import annotations
@@ -87,10 +85,8 @@ def test_lockfile_covers_direct_dependencies():
     assert REQUIREMENTS_TXT.is_file(), f"missing {REQUIREMENTS_TXT}"
     if not LOCKFILE.is_file():
         pytest.skip(
-            "requirements.lock.txt missing: lock generation is blocked in "
-            "this environment (kokoro -> numpy==1.26.4 has no cp315 wheel "
-            "and the sdist needs a C compiler that is not installed); see "
-            "the S2 worker record (worker-G-requirements.json)"
+            "requirements.lock.txt is not checked in; generate it with "
+            "pip-compile after resolving dependencies for the target runtime"
         )
 
     direct = _parse_requirement_names(REQUIREMENTS_TXT)

@@ -36,7 +36,6 @@ def make_config(tmp_path) -> Config:
         "words_per_chapter": 3000,
         "pov": "third person limited",
         "llm_url": "http://localhost:5001/v1",
-        "tts_engine": "kokoro",
     }
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")

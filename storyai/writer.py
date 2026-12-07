@@ -98,7 +98,7 @@ from typing import Any, Dict, List, Optional
 import yaml
 
 from storyai.config import Config
-from storyai.emotions import EMOTION_LABELS, normalize_emotion
+from storyai.emotions import normalize_emotion
 from storyai.llm import LLMClient, strip_code_fences
 from storyai.state import RunState, atomic_write, write_json
 
@@ -147,7 +147,7 @@ def _validate_scene_blocks(
         speaker = block.get("speaker")
         text = block.get("text")
         break_before = block.get("break_before", index == 0)
-        raw_emotion = block.get("emotion", "neutral")
+        raw_emotion = block.get("emotion")
         emotion = normalize_emotion(raw_emotion)
         if kind not in {"narration", "dialogue"}:
             raise ValueError(f"blocks[{index}].kind must be narration or dialogue")
@@ -155,10 +155,15 @@ def _validate_scene_blocks(
             raise ValueError(f"blocks[{index}].text must be a non-empty string")
         if not isinstance(break_before, bool):
             raise ValueError(f"blocks[{index}].break_before must be true or false")
-        if not isinstance(raw_emotion, str) or raw_emotion.strip().casefold() not in EMOTION_LABELS:
+        if not isinstance(raw_emotion, str) or not raw_emotion.strip():
             raise ValueError(
-                f"blocks[{index}].emotion must be one of: "
-                + ", ".join(sorted(EMOTION_LABELS))
+                f"blocks[{index}].emotion must be a non-empty vocal delivery cue; "
+                f"received {raw_emotion!r}"
+            )
+        if len(raw_emotion.strip()) > 160:
+            raise ValueError(
+                f"blocks[{index}].emotion must be at most 160 characters; "
+                f"received {len(raw_emotion.strip())}"
             )
         if kind == "dialogue" and speaker not in character_names:
             raise ValueError(
@@ -411,13 +416,15 @@ class Writer:
             + (", ".join(game_speakers) if game_speakers else "the cast member identified as the game/system voice")
             + ". Keep Daniel's descriptions, reactions, and unspoken thoughts "
             + "as narration. Only words emitted by another character or the "
-            + "game/system belong in dialogue blocks. Give every block its "
-            + "dominant vocal emotion: "
-            + ", ".join(sorted(EMOTION_LABELS))
-            + ". Use neutral only when the delivery is genuinely neutral. "
-            + "Choose the emotion conveyed by the words and context, not merely "
-            + "the subject matter. Keep one emotion per narration passage or "
-            + "spoken turn; split a passage if its delivery clearly changes. "
+            + "game/system belong in dialogue blocks. Give every block a "
+            + "concise free-form vocal delivery cue in its emotion field. "
+            + "Describe the emotion and how it sounds (for example, "
+            + "'angry, controlled and clipped' or 'desperate, breathless and "
+            + "urgent'); do not choose from a fixed list. Use neutral only when "
+            + "the delivery is genuinely neutral. Choose the delivery conveyed "
+            + "by the words and context, not merely the subject matter. Keep one "
+            + "cue per narration passage or spoken turn; split a passage if its "
+            + "delivery clearly changes. "
             + "Dialogue text must not include the "
             + "outer quotation marks; the renderer adds them. Use break_before "
             + "to mark paragraph breaks; set it false when narration directly "

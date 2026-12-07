@@ -26,13 +26,13 @@ run-state file, so **resume = re-scan of completed artifacts**.
    "Chapter one."); these are prepended in memory to the TTS script
    before synthesis — the on-disk script file is unchanged.
 
-TTS v1 uses the **Qwen3-TTS** engine by default
-(`tts_engine: qwen3tts`); **Kokoro** (preset voice list) remains
-available as the alternative engine (`tts_engine: kokoro`).
-Qwen3-TTS creates and caches an emotion-specific reference clip as needed
-for each character, then clones each script segment from the matching
-speaker/emotion reference. Supported scene emotions include neutral, happy,
-sad, angry, afraid, excited, sarcastic, curious, disgusted, and embarrassed.
+Audio synthesis uses **Qwen3-TTS** with expressive, persona-specific
+reference clips.
+Qwen3-TTS creates and caches an expressive reference clip as needed for each
+character and free-form per-line vocal delivery cue, then clones each script
+segment from the matching character/cue reference. There is no fixed emotion
+list; cues can include both the feeling and how it should sound, such as
+"angry, controlled and clipped" or "desperate, breathless and urgent".
 
 ## Output layout
 
@@ -91,7 +91,6 @@ Edit `storyai/config.yaml`:
 | `words_per_chapter`| Target words per chapter (positive int)    |
 | `pov`              | Point of view                              |
 | `llm_url`          | Local LLM endpoint, `http(s)://...`        |
-| `tts_engine`       | `qwen3tts` (default) or `kokoro`           |
 | `avoid_phrases`    | *(optional)* style rules the writer avoids |
 
 ## Setup
@@ -186,19 +185,17 @@ fallback.
 
 ## Qwen3-TTS (default engine)
 
-`tts_engine: qwen3tts` (the default) selects the `Qwen3TtsEngine`, which
-implements the same `TtsEngine` interface via the **VoiceDesign
-reference-clip flow**: for each character, one short reference clip is
-designed from the bible's voice description (by the VoiceDesign model),
-and every line is then synthesized against that character's reference
-clip (by the Base clone model) — per-character bespoke voices instead of
-matching a fixed preset. Reference clips are cached under
-`output/series/voices/`, so they are designed once and reused across
+`Qwen3TtsEngine` implements the **VoiceDesign
+reference-clip flow**: for each character and distinct delivery cue, a short
+reference clip is designed from both the bible's voice description and the
+line's vocal direction. Each line is synthesized against the matching
+character/cue clip by the Base clone model, so the character retains a
+recognizable identity while emotions can sound distinct across characters.
+Reference clips are cached under `output/series/voices/` and reused across
 books and reruns. Install the engine with `pip install qwen-tts`
 (its models download from Hugging Face on first run); if the package is
 missing, synthesis fails with an actionable `RuntimeError` naming the
-install command. Set `tts_engine: kokoro` to switch to the Kokoro
-preset-matching engine instead.
+install command.
 
 ## Notes
 

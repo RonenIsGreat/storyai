@@ -29,7 +29,6 @@ def make_config(tmp_path: Path) -> Config:
         words_per_chapter=200,
         pov="first person",
         llm_url="http://localhost:5001/v1",
-        tts_engine="kokoro",
     )
 
 
@@ -112,6 +111,7 @@ def complete_side_effect(prompt, *args, **kwargs):
             "kind": "narration", "speaker": speaker,
             "text": "Mara walked through the dark streets, breathing hard.",
             "break_before": True,
+            "emotion": "tense, breathless",
         }]})
     if "Summarize the following chapter" in prompt:
         return "Mara fled through the city."

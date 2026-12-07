@@ -1,7 +1,5 @@
-"""Unit tests for storyai.tts (Kokoro + Qwen3-TTS synthesis, hermetic).
+"""Unit tests for Qwen3-TTS synthesis (hermetic with fake models).
 
-Neither ``kokoro`` nor ``qwen_tts`` is installed in this venv: Kokoro uses
-a :class:`FakeModel` injected via ``KokoroEngine(config, model=...)``;
 Qwen3-TTS uses :class:`FakeQwenModel` (Base clone model) and
 :class:`FakeVoiceModel` (VoiceDesign model) injected the same way. Each
 fake clip is exactly 1.0 s (24000 samples), so WAV header math gives exact
@@ -21,14 +19,13 @@ from storyai.tts import (
     PAUSE_MS,
     SCENE_PAUSE_MS,
     SAMPLE_RATE,
-    KokoroEngine,
     QWEN_BASE_MODEL_ID,
     QWEN_REFERENCE_TEXT,
     QWEN_VOICEDESIGN_MODEL_ID,
     Qwen3TtsEngine,
     make_silence_frames,
 )
-from storyai.emotions import EMOTION_REFERENCES
+from storyai.emotions import REFERENCE_TEXT
 from storyai.voices import create_engine
 
 CLIP_FRAMES = SAMPLE_RATE  # 1.0 s per fake clip
@@ -36,7 +33,7 @@ PAUSE_FRAMES = PAUSE_MS / 1000 * SAMPLE_RATE  # 7200
 SCENE_PAUSE_FRAMES = SCENE_PAUSE_MS / 1000 * SAMPLE_RATE  # 21600
 
 
-def make_config(tts_engine="kokoro") -> Config:
+def make_config() -> Config:
     return Config(
         premise="A lighthouse keeper discovers the light holds back something old.",
         genre="literary fantasy",
@@ -47,25 +44,11 @@ def make_config(tts_engine="kokoro") -> Config:
         words_per_chapter=900,
         pov="third person limited",
         llm_url="http://localhost:5001/v1",
-        tts_engine=tts_engine,
     )
 
 
 def make_state(tmp_path) -> RunState:
     return RunState(root=tmp_path / "output", config=make_config())
-
-
-class FakeModel:
-    """Yields one 3-tuple (graphemes, phonemes, samples) per call; 1.0 s of constant 0.5."""
-
-    def __init__(self):
-        self.texts = []
-        self.voices = []
-
-    def __call__(self, text, voice=None, speed=1.0):
-        self.texts.append(text)
-        self.voices.append(voice)
-        yield "g", "p", [0.5] * CLIP_FRAMES
 
 
 class FakeQwenModel:
@@ -96,40 +79,14 @@ class FakeVoiceModel:
 
 VOICES = {
     "Mara": {
-        "engine": "kokoro",
-        "preset": "AMY",
-        "kokoro_voice": "af_heart",
         "qwen3_voice": "voices/Mara.wav",
         "description": "a warm young woman",
     },
     "narrator": {
-        "engine": "kokoro",
-        "preset": "SAM",
-        "kokoro_voice": "am_michael",
         "qwen3_voice": "voices/narrator.wav",
         "description": "adult male narrator with a calm, steady delivery and a naturally low-to-mid pitch",
     },
 }
-
-# Voices.json-format fixture with real kokoro voice IDs (pins the
-# ``kokoro_voice`` field: prefix ``a`` = American English, gender ``f``/``m``).
-REAL_VOICES = {
-    "Mara": {
-        "engine": "kokoro",
-        "preset": "AMY",
-        "kokoro_voice": "af_heart",
-        "qwen3_voice": "voices/Mara.wav",
-        "description": "a warm young woman",
-    },
-    "narrator": {
-        "engine": "kokoro",
-        "preset": "SAM",
-        "kokoro_voice": "am_michael",
-        "qwen3_voice": "voices/narrator.wav",
-        "description": "adult male narrator with a calm, steady delivery and a naturally low-to-mid pitch",
-    },
-}
-
 
 def make_script() -> dict:
     """4 segments (narrator, Mara, narrator, Mara); segment 3 is a scene break."""
@@ -149,142 +106,7 @@ def wav_frames(path: Path) -> int:
 
 
 # ---------------------------------------------------------------------------
-# synthesize (clip cache)
-# ---------------------------------------------------------------------------
-
-
-def test_synthesize_cache_miss_writes_valid_wav(tmp_path):
-    model = FakeModel()
-    engine = KokoroEngine(make_config(), voices=VOICES, model=model)
-    out = tmp_path / "a" / "b" / "seg_01.wav"
-
-    engine.synthesize("hello", "Mara", out)
-
-    assert model.texts == ["hello"]
-    assert model.voices == ["af_heart"]
-    with wave.open(str(out), "rb") as wav:
-        assert wav.getnchannels() == 1
-        assert wav.getsampwidth() == 2
-        assert wav.getframerate() == SAMPLE_RATE
-        assert wav.getnframes() == CLIP_FRAMES
-
-
-def test_synthesize_cache_hit_skips_model(tmp_path):
-    model = FakeModel()
-    engine = KokoroEngine(make_config(), voices=VOICES, model=model)
-    out = tmp_path / "seg_01.wav"
-    out.write_bytes(b"existing-bytes")
-
-    engine.synthesize("hello", "Mara", out)
-
-    assert model.texts == []
-    assert out.read_bytes() == b"existing-bytes"
-
-
-def test_synthesize_empty_file_is_cache_miss(tmp_path):
-    model = FakeModel()
-    engine = KokoroEngine(make_config(), voices=VOICES, model=model)
-    out = tmp_path / "seg_01.wav"
-    out.write_bytes(b"")
-
-    engine.synthesize("hello", "Mara", out)
-
-    assert model.texts == ["hello"]
-    assert out.stat().st_size > 0
-
-
-def test_synthesize_unknown_voice_ref_raises(tmp_path):
-    model = FakeModel()
-    engine = KokoroEngine(make_config(), voices=VOICES, model=model)
-
-    with pytest.raises(ValueError, match="unknown voice_ref"):
-        engine.synthesize("hello", "Ghost", tmp_path / "x.wav")
-
-    assert model.texts == []
-
-
-# ---------------------------------------------------------------------------
-# synthesize_chapter
-# ---------------------------------------------------------------------------
-
-
-def test_synthesize_chapter_end_to_end(tmp_path):
-    state = make_state(tmp_path)
-    model = FakeModel()
-    engine = KokoroEngine(make_config(), model=model)
-    out = state.step_path("audio", 1, 2, "synth")
-
-    result = engine.synthesize_chapter(make_script(), VOICES, out, book=1, chapter=2, state=state)
-
-    assert result == out
-    assert out.is_file()
-    seg_dir = out.parent / "chapter_02"
-    for i in range(1, 5):
-        assert (seg_dir / f"seg_{i:02d}.wav").is_file()
-    # 4 x 1.0 s clips + pauses before segments 2, 3, 4 (300, 900, 300 ms).
-    assert wav_frames(out) == 4 * CLIP_FRAMES + PAUSE_FRAMES + SCENE_PAUSE_FRAMES + PAUSE_FRAMES
-    assert model.texts == ["Narration one.", "Line one.", "Narration two.", "Line two."]
-    assert model.voices == ["am_michael", "af_heart", "am_michael", "af_heart"]
-    assert state.is_done("audio", 1, 2, "synth")
-
-
-def test_scene_break_gets_longer_pause(tmp_path):
-    state = make_state(tmp_path)
-    model = FakeModel()
-    engine = KokoroEngine(make_config(), model=model)
-    script = {
-        "segments": [
-            {"speaker": "narrator", "text": "One.", "kind": "narration", "scene_break": False},
-            {"speaker": "Mara", "text": "Two.", "kind": "dialogue", "scene_break": True},
-        ]
-    }
-    out = state.step_path("audio", 1, 1, "synth")
-
-    engine.synthesize_chapter(script, VOICES, out, book=1, chapter=1, state=state)
-
-    assert wav_frames(out) == 2 * CLIP_FRAMES + SCENE_PAUSE_FRAMES
-
-
-def test_synthesize_chapter_regenerates_unfingerprinted_output(tmp_path):
-    state = make_state(tmp_path)
-    out = state.step_path("audio", 1, 1, "synth")
-    out.parent.mkdir(parents=True)
-    out.write_bytes(b"raw-wav-bytes")
-    state.mark_done("audio", 1, 1, "synth")
-    model = FakeModel()
-    engine = KokoroEngine(make_config(), model=model)
-
-    result = engine.synthesize_chapter(make_script(), VOICES, out, book=1, chapter=1, state=state)
-
-    assert result == out
-    assert model.texts == ["Narration one.", "Line one.", "Narration two.", "Line two."]
-    assert wav_frames(out) == 4 * CLIP_FRAMES + PAUSE_FRAMES + SCENE_PAUSE_FRAMES + PAUSE_FRAMES
-
-
-def test_synthesize_chapter_per_segment_cache_without_state_entry(tmp_path):
-    state = make_state(tmp_path)
-    out = state.step_path("audio", 1, 1, "synth")
-    model = FakeModel()
-    engine = KokoroEngine(make_config(), model=model)
-    engine.synthesize_chapter(make_script(), VOICES, out, book=1, chapter=1, state=state)
-    assert len(model.texts) == 4
-
-    # Simulate a crash before mark_done: files remain, state.json entry gone.
-    state.state_file.unlink()
-    state2 = make_state(tmp_path)
-    model2 = FakeModel()
-    engine2 = KokoroEngine(make_config(), model=model2)
-
-    result = engine2.synthesize_chapter(make_script(), VOICES, out, book=1, chapter=1, state=state2)
-
-    assert result == out
-    assert model2.texts == []  # every segment WAV was a cache hit
-    assert wav_frames(out) == 4 * CLIP_FRAMES + PAUSE_FRAMES + SCENE_PAUSE_FRAMES + PAUSE_FRAMES
-    assert state2.is_done("audio", 1, 1, "synth")
-
-
-# ---------------------------------------------------------------------------
-# Silence helper + engine factory
+# Shared helpers and engine factory
 # ---------------------------------------------------------------------------
 
 
@@ -293,14 +115,8 @@ def test_make_silence_frames_length():
     assert len(make_silence_frames(SCENE_PAUSE_MS)) == SCENE_PAUSE_FRAMES * 2
 
 
-def test_create_engine_selects_kokoro():
-    engine = create_engine(make_config(tts_engine="kokoro"))
-    assert isinstance(engine, KokoroEngine)
-
-
 def test_create_engine_selects_qwen3tts():
-    engine = create_engine(make_config(tts_engine="qwen3tts"))
-    assert isinstance(engine, Qwen3TtsEngine)
+    assert isinstance(create_engine(make_config()), Qwen3TtsEngine)
 
 
 # --- Qwen3-TTS tests (hermetic via FakeQwenModel / FakeVoiceModel) ---
@@ -310,7 +126,7 @@ def test_qwen3_synthesize_uses_character_reference_clip(tmp_path):
     model = FakeQwenModel()
     voice_model = FakeVoiceModel()
     engine = Qwen3TtsEngine(
-        make_config(tts_engine="qwen3tts"), voices=VOICES, model=model, voice_model=voice_model
+        make_config(), voices=VOICES, model=model, voice_model=voice_model
     )
     engine._series_dir = tmp_path / "series"
     clip = engine._series_dir / "voices" / "Mara.wav"
@@ -333,7 +149,7 @@ def test_qwen3_synthesize_designs_reference_clip_when_missing(tmp_path):
     model = FakeQwenModel()
     voice_model = FakeVoiceModel()
     engine = Qwen3TtsEngine(
-        make_config(tts_engine="qwen3tts"), voices=VOICES, model=model, voice_model=voice_model
+        make_config(), voices=VOICES, model=model, voice_model=voice_model
     )
     engine._series_dir = tmp_path / "series"
     clip = engine._series_dir / "voices" / "Mara.wav"
@@ -357,7 +173,7 @@ def test_qwen3_uses_per_emotion_reference_clip_for_each_segment(tmp_path):
     model = FakeQwenModel()
     voice_model = FakeVoiceModel()
     engine = Qwen3TtsEngine(
-        make_config(tts_engine="qwen3tts"),
+        make_config(),
         voices=VOICES,
         model=model,
         voice_model=voice_model,
@@ -382,17 +198,17 @@ def test_qwen3_uses_per_emotion_reference_clip_for_each_segment(tmp_path):
     assert len(voice_model.design_calls) == 2
     assert len(model.calls) == 2
     assert model.calls[0]["ref_audio"].endswith("Mara.wav")
-    assert model.calls[1]["ref_audio"].endswith("Mara_angry.wav")
-    assert model.calls[0]["ref_text"] == EMOTION_REFERENCES["neutral"][0]
-    assert model.calls[1]["ref_text"] == EMOTION_REFERENCES["angry"][0]
-    assert "controlled anger" in voice_model.design_calls[1]["instruct"]
+    assert "Mara_delivery_" in model.calls[1]["ref_audio"]
+    assert model.calls[0]["ref_text"] == REFERENCE_TEXT
+    assert model.calls[1]["ref_text"] == REFERENCE_TEXT
+    assert "vocal delivery: angry" in voice_model.design_calls[1]["instruct"]
 
 
 def test_qwen3_synthesize_unknown_ref_raises(tmp_path):
     model = FakeQwenModel()
     voice_model = FakeVoiceModel()
     engine = Qwen3TtsEngine(
-        make_config(tts_engine="qwen3tts"), voices=VOICES, model=model, voice_model=voice_model
+        make_config(), voices=VOICES, model=model, voice_model=voice_model
     )
     engine._series_dir = tmp_path / "series"
 
@@ -408,7 +224,7 @@ def test_qwen3_synthesize_chapter_writes_wav_and_marks_done(tmp_path):
     model = FakeQwenModel()
     voice_model = FakeVoiceModel()
     engine = Qwen3TtsEngine(
-        make_config(tts_engine="qwen3tts"), model=model, voice_model=voice_model
+        make_config(), model=model, voice_model=voice_model
     )
     out = state.step_path("audio", 1, 1, "synth")
 
@@ -437,7 +253,7 @@ def test_qwen3_synthesize_chapter_regenerates_unfingerprinted_output(tmp_path):
     model = FakeQwenModel()
     voice_model = FakeVoiceModel()
     engine = Qwen3TtsEngine(
-        make_config(tts_engine="qwen3tts"), model=model, voice_model=voice_model
+        make_config(), model=model, voice_model=voice_model
     )
 
     result = engine.synthesize_chapter(make_script(), VOICES, out, book=1, chapter=1, state=state)
@@ -453,7 +269,7 @@ def test_qwen3_changed_speaker_regenerates_only_that_segment(tmp_path):
     model = FakeQwenModel()
     voice_model = FakeVoiceModel()
     engine = Qwen3TtsEngine(
-        make_config(tts_engine="qwen3tts"), model=model, voice_model=voice_model
+        make_config(), model=model, voice_model=voice_model
     )
     out = state.step_path("audio", 1, 1, "synth")
     script = make_script()
@@ -477,7 +293,7 @@ def test_qwen3_changed_emotion_regenerates_only_that_segment(tmp_path):
     model = FakeQwenModel()
     voice_model = FakeVoiceModel()
     engine = Qwen3TtsEngine(
-        make_config(tts_engine="qwen3tts"), model=model, voice_model=voice_model
+        make_config(), model=model, voice_model=voice_model
     )
     out = state.step_path("audio", 1, 1, "synth")
     script = make_script()
@@ -493,14 +309,14 @@ def test_qwen3_changed_emotion_regenerates_only_that_segment(tmp_path):
 
     assert len(model.calls) == 5
     assert model.calls[-1]["text"] == "Line one."
-    assert model.calls[-1]["ref_audio"].endswith("Mara_angry.wav")
+    assert "Mara_delivery_" in model.calls[-1]["ref_audio"]
 
 
 def test_qwen3_resamples_to_sample_rate(tmp_path):
     model = FakeQwenModel(rate=48000, frames=48000)  # 1.0 s at 48 kHz
     voice_model = FakeVoiceModel()
     engine = Qwen3TtsEngine(
-        make_config(tts_engine="qwen3tts"), voices=VOICES, model=model, voice_model=voice_model
+        make_config(), voices=VOICES, model=model, voice_model=voice_model
     )
     engine._series_dir = tmp_path / "series"
     clip = engine._series_dir / "voices" / "Mara.wav"
@@ -519,7 +335,7 @@ def test_qwen3_load_model_missing_package_raises_actionable(monkeypatch):
     # Hermetic pin: force the lazy `from qwen_tts import Qwen3TTSModel` to
     # fail with ImportError regardless of whether qwen_tts is installed.
     monkeypatch.setitem(sys.modules, "qwen_tts", None)
-    engine = Qwen3TtsEngine(make_config(tts_engine="qwen3tts"), model=None, voice_model=None)
+    engine = Qwen3TtsEngine(make_config(), model=None, voice_model=None)
 
     with pytest.raises(
         RuntimeError,
@@ -553,7 +369,7 @@ def test_qwen3_load_models_uses_explicit_device_not_auto(monkeypatch):
         torch_stub.cuda = types.SimpleNamespace(is_available=lambda: cuda_available)
         torch_stub.bfloat16 = "bf16"
         monkeypatch.setitem(sys.modules, "torch", torch_stub)
-        engine = Qwen3TtsEngine(make_config(tts_engine="qwen3tts"))
+        engine = Qwen3TtsEngine(make_config())
 
         engine._load_models()
 
@@ -561,88 +377,6 @@ def test_qwen3_load_models_uses_explicit_device_not_auto(monkeypatch):
             {"model_id": QWEN_VOICEDESIGN_MODEL_ID, "device_map": expected},
             {"model_id": QWEN_BASE_MODEL_ID, "device_map": expected},
         ]
-
-
-# --- T-VF-001 tests ---
-
-
-def test_load_model_missing_kokoro_raises_actionable_error(monkeypatch):
-    # Hermetic pin: force the lazy `from kokoro import KPipeline` to fail
-    # with ImportError regardless of whether kokoro is installed in the venv.
-    monkeypatch.setitem(sys.modules, "kokoro", None)
-    engine = KokoroEngine(make_config(), model=None)
-
-    with pytest.raises(
-        RuntimeError,
-        match="kokoro is not installed; install it with: pip install kokoro",
-    ):
-        engine._load_model()
-
-
-# --- T1: real KPipeline API contract (hermetic regression) ---
-
-
-def test_load_model_builds_real_pipeline_with_lang_code(tmp_path, monkeypatch):
-    """Pin the real kokoro ``KPipeline`` API contract.
-
-    A fake ``kokoro`` module is injected into ``sys.modules`` (unlike the
-    missing-package test, the import succeeds so the ``KPipeline``
-    constructor is actually called). The fake ``KPipeline.__init__`` mirrors
-    the real signature ``(self, lang_code, repo_id=None, model=True,
-    trf=False, en_callable=None, device=None)`` — so passing the pre-fix
-    ``lang=`` kwarg raises ``TypeError`` — and its ``__call__`` yields one
-    3-tuple ``(graphemes, phonemes, audio)`` with the sample array at index 2.
-
-    This test FAILS on the unfixed code with
-    ``TypeError: __init__() got an unexpected keyword argument 'lang'``.
-    """
-
-    class FakeKPipeline:
-        instances = []
-
-        def __init__(self, lang_code, repo_id=None, model=True, trf=False,
-                     en_callable=None, device=None):
-            self.lang_code = lang_code
-            self.repo_id = repo_id
-            self.model = model
-            self.trf = trf
-            self.en_callable = en_callable
-            self.device = device
-            self.calls = []
-            self.yielded = []
-            FakeKPipeline.instances.append(self)
-
-        def __call__(self, text, voice=None, speed=1.0):
-            self.calls.append((text, voice, speed))
-            clip = ("g", "p", [0.5] * CLIP_FRAMES)
-            self.yielded.append(clip)
-            yield clip
-
-    fake_module = types.ModuleType("kokoro")
-    fake_module.KPipeline = FakeKPipeline
-    monkeypatch.setitem(sys.modules, "kokoro", fake_module)
-
-    engine = KokoroEngine(make_config(), voices=REAL_VOICES, model=None)
-    out = tmp_path / "seg_01.wav"
-
-    engine.synthesize("hello", "Mara", out)
-
-    assert len(FakeKPipeline.instances) == 1
-    pipeline = FakeKPipeline.instances[0]
-    # Constructed with lang_code="a" (construction succeeding at all proves
-    # the pre-fix ``lang=`` kwarg was not passed, which would raise TypeError).
-    assert pipeline.lang_code == "a"
-    # The model received a real kokoro voice id from the fixture, not the preset.
-    assert pipeline.calls == [("hello", "af_heart", 1.0)]
-    # The real KPipeline yields 3-tuples; audio (index 2) is what is consumed.
-    assert all(len(clip) == 3 for clip in pipeline.yielded)
-    assert sum(len(clip[2]) for clip in pipeline.yielded) == CLIP_FRAMES
-    # A valid non-empty WAV was written.
-    with wave.open(str(out), "rb") as wav:
-        assert wav.getnchannels() == 1
-        assert wav.getsampwidth() == 2
-        assert wav.getframerate() == SAMPLE_RATE
-        assert wav.getnframes() == CLIP_FRAMES
 
 
 # --- T1: real Qwen3-TTS Base API contract (hermetic regression) ---
@@ -705,7 +439,7 @@ def test_qwen3_synthesize_pins_real_voice_clone_api(tmp_path, monkeypatch):
     torch_stub.bfloat16 = "bf16"
     monkeypatch.setitem(sys.modules, "torch", torch_stub)
 
-    engine = Qwen3TtsEngine(make_config(tts_engine="qwen3tts"), voices=VOICES)
+    engine = Qwen3TtsEngine(make_config(), voices=VOICES)
     engine._series_dir = tmp_path / "series"
     out = tmp_path / "out.wav"
 

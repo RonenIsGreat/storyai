@@ -21,8 +21,8 @@ the audio phase zero synthesis calls.
 The audio phase needs no LLM at all (it runs with KoboldCpp closed):
 voice casting is deterministic and synthesis is pure TTS.
 
-TTS engines are imported lazily inside ``create_engine`` — never at
-module level — so this CLI works without ``kokoro``/``openai`` installed.
+The TTS model is loaded lazily by Qwen3-TTS during audio synthesis, so the
+writing CLI works without ``qwen-tts``/``openai`` installed.
 """
 
 from __future__ import annotations
