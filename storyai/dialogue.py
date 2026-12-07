@@ -36,8 +36,9 @@ of segments, each ``{"kind": "narration" | "dialogue", "text", "index"}``:
 Speaker tagging (:func:`tag_speakers`)
 --------------------------------------
 One batched LLM call per chapter (``complete_json``): the numbered list of
-dialogue lines plus the bible character names, asking only *who speaks*
-each line. The answer is a JSON object mapping each line number
+dialogue lines, nearby narration, and the bible character names, asking only
+*who speaks* each line. Nearby speech attributions help distinguish
+characters with similar dialogue. The answer is a JSON object mapping each line number
 (``"1".."N"``) to a character name (exactly as given) or the literal
 ``"narrator"`` (thought/internal lines). Explicitly quoted nicknames in a
 bible character name are accepted and normalized to the canonical name, so
@@ -223,25 +224,47 @@ def validate_speaker_map(
 
 
 def _speaker_prompt(
-    lines: List[str], names: List[str], aliases: Optional[Dict[str, str]] = None
+    lines: List[str],
+    names: List[str],
+    aliases: Optional[Dict[str, str]] = None,
+    contexts: Optional[List[Dict[str, str]]] = None,
+    first_person_protagonist: Optional[str] = None,
 ) -> str:
-    numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(lines, 1))
+    numbered_lines = []
+    for i, line in enumerate(lines, 1):
+        numbered_lines.append(f"{i}: {line}")
+        if contexts and i <= len(contexts):
+            context = contexts[i - 1]
+            if context.get("before"):
+                numbered_lines.append(f"   Nearby narration before: {context['before']}")
+            if context.get("after"):
+                numbered_lines.append(f"   Nearby narration after: {context['after']}")
+    numbered = "\n".join(numbered_lines)
     name_list = ", ".join(names)
     alias_note = ""
     if aliases:
         alias_note = "\n\nKNOWN NICKNAMES (output the canonical name):\n" + "\n".join(
             f"{alias} -> {canonical}" for alias, canonical in aliases.items()
         )
+    pov_note = (
+        f" In this first-person story, 'I' refers to {first_person_protagonist}."
+        if first_person_protagonist
+        else ""
+    )
     return (
         "You are the dialogue-tagging module of a local book pipeline. "
         "Below are the quoted lines of a chapter, numbered 1..N, and the "
         "cast of the book.\n\n"
         "CHARACTERS\n" + name_list + alias_note + "\n\n"
         "DIALOGUE LINES\n" + numbered + "\n\n"
-        "For each line, decide who speaks it. A line may be spoken by one "
+        "For each line, decide who speaks it. Use nearby narration, especially "
+        "speech attributions like 'X said' or 'I asked', as evidence. "
+        "A line may be spoken by one "
         "of the characters above, or it may be a character's unspoken "
         "thought or internal monologue — in that case use the literal "
-        "string \"narrator\".\n\n"
+        "string \"narrator\"."
+        + pov_note
+        + "\n\n"
         "Respond with ONLY a valid JSON object mapping each line number "
         "(as a string key, \"1\" through \""
         + str(len(lines))
@@ -260,6 +283,7 @@ def tag_speakers(
     chapter: int,
     state: RunState,
     scene_break_words: int = SCENE_BREAK_WORDS,
+    first_person_protagonist: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Tag a chapter's dialogue with speakers and save the TTS script.
 
@@ -285,11 +309,28 @@ def tag_speakers(
 
     segments = split_quotes(chapter_text)
     dialogue_lines = [seg["text"] for seg in segments if seg["kind"] == "dialogue"]
+    dialogue_contexts: List[Dict[str, str]] = []
+    for index, segment in enumerate(segments):
+        if segment["kind"] != "dialogue":
+            continue
+        before = segments[index - 1]["text"].strip() if index > 0 else ""
+        after = (
+            segments[index + 1]["text"].strip()
+            if index + 1 < len(segments)
+            else ""
+        )
+        dialogue_contexts.append({"before": before[-240:], "after": after[:160]})
     aliases = _speaker_aliases(names)
 
     if dialogue_lines:
         mapping = llm.complete_json(
-            _speaker_prompt(dialogue_lines, names, aliases),
+            _speaker_prompt(
+                dialogue_lines,
+                names,
+                aliases,
+                dialogue_contexts,
+                first_person_protagonist,
+            ),
             schema_validator=lambda obj: validate_speaker_map(
                 obj, len(dialogue_lines), names, aliases
             ),

@@ -119,6 +119,14 @@ Make sure `ffmpeg` is on `PATH` before the audio phase.
 
 Run the pipeline as a module: `python -m storyai.main [global flags] <command>`.
 
+Add `--dashboard` to `run` or `audio` to serve a live, read-only progress
+dashboard on this computer. Open the printed localhost URL in a browser:
+
+```
+python -m storyai.main run --dashboard
+python -m storyai.main --config storyai/config.yaml run --dashboard
+```
+
 Global flag (accepted before the subcommand):
 
 - `--config PATH` — config YAML path (default: `storyai/config.yaml`).
@@ -126,6 +134,7 @@ Global flag (accepted before the subcommand):
 Subcommands:
 
 - `run` — run the full pipeline (writing + audio).
+  - `--dashboard` — serve a live, read-only progress dashboard on localhost.
   - `--export {m4b,mp3}` — legacy, no effect (the combined audiobook
     file was removed; the per-chapter MP3s in `final/<title>/` are the
     final product).
@@ -135,10 +144,14 @@ Subcommands:
   - `--chapter N` — chapter number (default: 1).
 - `status` — show step status (done/pending per pipeline step).
 - `audio` — run only the audio phase (no LLM calls; KoboldCpp may be closed).
+  - `--dashboard` — serve a live, read-only progress dashboard on localhost.
   - `--export {m4b,mp3}` — legacy, no effect (the combined audiobook
     file was removed; the per-chapter MP3s in `final/<title>/` are the
     final product).
 - `ping` — send a trivial prompt to the LLM and print the reply.
+
+The dashboard URL is printed in the terminal when the run starts. It is
+available only while the command is running and refreshes automatically.
 
 Errors are printed to `stderr` as `error: <message>` and the CLI exits
 with a non-zero status (1); on success it exits 0.

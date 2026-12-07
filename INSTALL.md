@@ -109,8 +109,8 @@ All commands are run from the repository root (artifacts go to
 
 | Command | What it does |
 |---|---|
-| `run [--export {m4b,mp3}]` | Full pipeline: writing + audio. `--export` is legacy, no effect (the combined audiobook file was removed; the per-chapter MP3s in `final/<title>/` are the final product). |
-| `audio [--export {m4b,mp3}]` | Audio phase only — **zero LLM calls**; KoboldCpp may be closed. `--export` is legacy, no effect (see above). |
+| `run [--dashboard] [--export {m4b,mp3}]` | Full pipeline: writing + audio. `--dashboard` serves live progress on localhost. `--export` is legacy, no effect (the combined audiobook file was removed; the per-chapter MP3s in `final/<title>/` are the final product). |
+| `audio [--dashboard] [--export {m4b,mp3}]` | Audio phase only — **zero LLM calls**; KoboldCpp may be closed. `--dashboard` serves live progress on localhost. `--export` is legacy, no effect (see above). |
 | `status` | Done/pending per pipeline step. |
 | `ping` | Trivial LLM round-trip. |
 | `write --beats beats.yaml [--book N] [--chapter N]` | Write one chapter from a hand-written beats file (tuning mode). The beats file is a YAML **list of non-empty strings**, one per beat. |
@@ -126,6 +126,15 @@ Then a real series:
 
 ```powershell
 .venv\Scripts\python -m storyai.main --config storyai/config.yaml run
+```
+
+To monitor either run in a browser, add `--dashboard`. The CLI prints a
+localhost URL; open it while the command is running. The dashboard is
+read-only, updates automatically, and is not exposed to your network.
+
+```powershell
+.venv\Scripts\python -m storyai.main --config storyai/config.yaml run --dashboard
+.venv\Scripts\python -m storyai.main --config storyai/config.yaml audio --dashboard
 ```
 
 ### Phase notes

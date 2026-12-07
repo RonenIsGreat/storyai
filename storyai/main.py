@@ -29,13 +29,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .assemble import assemble_chapter
 from .announce import announcement_segments
 from .config import Config
+from .dashboard import ProgressDashboard
 from .dialogue import tag_speakers
 from .finalize import finalize_book
 from .llm import LLMClient
@@ -90,7 +93,10 @@ def run_pipeline(
     planner = Planner(config, state, llm)
     writer = Writer(config, state, llm)
 
+    reporter.set_step("plan")
+    reporter.set_detail("Building series bible")
     bible = planner.series_bible()
+    reporter.set_detail("Planning the book arc")
     arc = planner.series_arc(bible)
 
     for book in range(1, config.num_books + 1):
@@ -125,6 +131,7 @@ def run_pipeline(
             prior_book_summary=prior_book_summary,
         )
         bible_characters = bible.get("characters", [])
+        first_person_voice = _first_person_protagonist(config, bible)
 
         for chapter in range(1, config.chapters_per_book + 1):
             reporter.set_chapter(chapter, config.chapters_per_book)
@@ -154,7 +161,13 @@ def run_pipeline(
 
             reporter.set_step("tag_dialogue")
             tag_speakers(
-                text, bible_characters, llm, book, chapter, state
+                text,
+                bible_characters,
+                llm,
+                book,
+                chapter,
+                state,
+                first_person_protagonist=first_person_voice,
             )
 
         reporter.set_step("book_summary")
@@ -187,6 +200,25 @@ def run_pipeline(
     reporter.finish()
 
 
+def _first_person_protagonist(config: Config, bible: Dict[str, Any]) -> Optional[str]:
+    """Return the protagonist name when narration is configured in first person."""
+    if not re.search(r"\bfirst[ -]person\b", config.pov, flags=re.IGNORECASE):
+        return None
+    for character in bible.get("characters", []):
+        if not isinstance(character, dict):
+            continue
+        name = character.get("name")
+        role = character.get("role", "")
+        if (
+            isinstance(name, str)
+            and name.strip()
+            and isinstance(role, str)
+            and "protagonist" in role.casefold()
+        ):
+            return name
+    return None
+
+
 def _audio_phase(
     config: Config,
     state: RunState,
@@ -208,6 +240,7 @@ def _audio_phase(
     if not bible_path.is_file():
         raise RuntimeError("bible.json missing — run the writing phase first")
     bible = _read_json(bible_path)
+    first_person_voice = _first_person_protagonist(config, bible)
     if reporter is not None:
         setter = getattr(engine, "set_progress_reporter", None)
         if callable(setter):
@@ -239,6 +272,20 @@ def _audio_phase(
                     "run the writing phase first"
                 )
             script = _read_json(script_path)
+            if first_person_voice:
+                # First-person narration and internal thoughts are the
+                # protagonist speaking in their own voice. Keep announcements
+                # on the dedicated narrator voice by adding them afterward.
+                script = dict(script)
+                script["segments"] = [
+                    {
+                        **segment,
+                        "speaker": first_person_voice,
+                    }
+                    if segment.get("speaker") == "narrator"
+                    else segment
+                    for segment in script["segments"]
+                ]
             # Prepend the narrator announcement segments in memory only;
             # the saved chapter_NN.script.json on disk stays untouched.
             script["segments"] = (
@@ -335,6 +382,15 @@ def ping(config: Config) -> str:
     return reply
 
 
+def _open_dashboard(url: str) -> None:
+    """Open the opt-in dashboard in the default browser when available."""
+    try:
+        if not webbrowser.open(url, new=2):
+            print("Could not open a browser automatically; use the URL above.")
+    except webbrowser.Error as exc:
+        print(f"Could not open a browser automatically: {exc}")
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="storyai", description="Two-phase book + audiobook pipeline."
@@ -353,6 +409,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         default="m4b",
         help="legacy: no effect (combined file removed)",
     )
+    run_cmd.add_argument(
+        "--dashboard",
+        action="store_true",
+        help="serve a live progress dashboard on localhost",
+    )
     write = sub.add_parser("write", help="write one chapter from a beats file")
     write.add_argument("--beats", type=Path, required=True, help="beats YAML file")
     write.add_argument("--book", type=int, default=1)
@@ -364,6 +425,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         choices=("m4b", "mp3"),
         default="m4b",
         help="legacy: no effect (combined file removed)",
+    )
+    audio.add_argument(
+        "--dashboard",
+        action="store_true",
+        help="serve a live progress dashboard on localhost",
     )
     sub.add_parser("ping", help="ping the LLM")
     args = parser.parse_args(argv)
@@ -387,24 +453,55 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         engine = create_engine(config)
         if args.command == "audio":
+            dashboard = ProgressDashboard() if args.dashboard else None
+            dashboard_url = dashboard.start() if dashboard else None
             reporter = ProgressReporter(
                 root=state.root,
                 total_words=config.total_chapters * config.words_per_chapter,
+                on_update=dashboard.update if dashboard else None,
             )
+            if dashboard_url:
+                print(f"Progress dashboard: {dashboard_url}")
+                _open_dashboard(dashboard_url)
             reporter.start(config.num_books, config.total_chapters)
             try:
                 _audio_phase(
                     config, state, engine, reporter=reporter, export=args.export
                 )
+                reporter.finish()
             except Exception:
                 reporter.close()
                 raise
-            reporter.finish()
+            finally:
+                if dashboard:
+                    dashboard.stop()
             return 0
 
         # run
         llm = LLMClient(config.llm_url)
-        run_pipeline(config, state, llm, engine, export=args.export)
+        dashboard = ProgressDashboard() if args.dashboard else None
+        dashboard_url = dashboard.start() if dashboard else None
+        reporter = None
+        if dashboard:
+            reporter = ProgressReporter(
+                root=state.root,
+                total_words=config.total_chapters * config.words_per_chapter,
+                on_update=dashboard.update,
+            )
+            reporter.start(config.num_books, config.total_chapters)
+            print(f"Progress dashboard: {dashboard_url}")
+            _open_dashboard(dashboard_url)
+        try:
+            run_pipeline(
+                config, state, llm, engine, reporter=reporter, export=args.export
+            )
+        except Exception:
+            if reporter is not None:
+                reporter.close()
+            raise
+        finally:
+            if dashboard:
+                dashboard.stop()
         return 0
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         print(f"error: {exc}", file=sys.stderr)

@@ -40,7 +40,7 @@ from __future__ import annotations
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Dict, Optional
 
 try:  # rich is optional at runtime; the reporter degrades to plain prints.
     from rich import get_console as _rich_get_console
@@ -77,12 +77,14 @@ class ProgressReporter:
         root: Path | str = Path("output"),
         console: Any = None,
         total_words: Optional[int] = None,
+        on_update: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         self.root = Path(root)
         self.log_path = self.root / "progress.log"
         if console is None:
             console = _rich_get_console() if _RICH else _NoopConsole()
         self._console = console
+        self._on_update = on_update
         # Rich Live only redraws in place on a real terminal. Captured output
         # should use one separated text batch per meaningful update instead.
         self._live_ok = (
@@ -103,6 +105,7 @@ class ProgressReporter:
         self.words: int = 0
         self.rate: Optional[float] = None  # tokens/second
         self._rate_explicit: bool = False  # True once set_rate() was called
+        self._run_started_at: Optional[float] = None
         self._start_time: Optional[float] = None  # wall-clock monotonic start
         self._rate_words: int = 0  # excludes words loaded from cached chapters
         self._work_total_units: Optional[int] = None
@@ -127,6 +130,7 @@ class ProgressReporter:
         """Begin a run (overall context). Does not log a line."""
         self.total_books = total_books
         self.total_chapters = total_chapters or None
+        self._run_started_at = time.monotonic()
         if total_words is not None:
             self.total_words = total_words
         self._refresh(batch=True)
@@ -254,12 +258,78 @@ class ProgressReporter:
         self.finished = True
         self.step = "done"
         self._log()
+        if self._on_update is not None:
+            try:
+                self._on_update(self.snapshot())
+            except Exception:
+                pass
         self._stop_live()
         self._console.print(self.render())
 
     def close(self) -> None:
         """Stop the live display without marking a failed run as complete."""
         self._stop_live()
+
+    def snapshot(self) -> Dict[str, Any]:
+        """Return a JSON-friendly snapshot for monitoring UIs."""
+        now = datetime.now().astimezone()
+        if self.step == "synthesize":
+            metric_label = "TTS characters"
+            metric_scope = "current chapter"
+            current = self._work_completed_units
+            total = self._work_total_units
+            rate = self._work_rate or self._work_default_rate
+            rate_text = f"{rate:.1f} {self._work_unit}/s" if total else "--"
+        elif self.step == "write_scene":
+            metric_label = "Words"
+            metric_scope = "series writing"
+            current = self.words
+            total = self.total_words
+            rate_text = f"{self.rate:.1f} tok/s" if self.rate is not None else "--"
+        else:
+            metric_label = ""
+            metric_scope = ""
+            current = None
+            total = None
+            rate_text = "--"
+        percent = (
+            min(100.0, max(0.0, current * 100.0 / total))
+            if current is not None and total
+            else None
+        )
+        if self.finished:
+            eta_scope = "complete"
+        elif self.step == "synthesize":
+            eta_scope = "current chapter audio"
+        elif self.step == "write_scene":
+            eta_scope = "series writing"
+        else:
+            eta_scope = f"{self.step or 'current step'} (not estimated)"
+        elapsed = None
+        started_at = self._run_started_at or self._start_time
+        if started_at is not None:
+            elapsed = max(0, int(time.monotonic() - started_at))
+        return {
+            "updated": now.isoformat(timespec="seconds"),
+            "book": self.book,
+            "books": self.total_books,
+            "chapter": self.chapter,
+            "chapters": self.total_chapters,
+            "step": self.step,
+            "step_label": (self.step or "Waiting").replace("_", " ").title(),
+            "activity": self.detail,
+            "metric_label": metric_label,
+            "metric_scope": metric_scope,
+            "current": current,
+            "total": total,
+            "percent": percent,
+            "rate": rate_text,
+            "eta": self.eta_text(),
+            "eta_seconds": self.eta_seconds(),
+            "eta_scope": eta_scope,
+            "elapsed_seconds": elapsed,
+            "finished": self.finished,
+        }
 
     def _print_separator(self) -> None:
         """Visually separate progress batches in the console."""
@@ -337,19 +407,19 @@ class ProgressReporter:
             chapter_line = "Chapter -- of --"
         if self.step == "synthesize":
             if self._work_total_units is None:
-                work_line = "TTS chars: preparing"
+                work_line = "TTS chars: preparing (this chapter)"
             elif self._work_total_units == 0:
-                work_line = "TTS chars: none pending"
+                work_line = "TTS chars: none pending (this chapter)"
             else:
                 work_line = (
                     f"TTS chars: {self._work_completed_units} / "
-                    f"{self._work_total_units} pending"
+                    f"{self._work_total_units} pending (this chapter)"
                 )
         else:
             words_line = str(self.words)
             if self.total_words is not None:
                 words_line += f" / {self.total_words}"
-            work_line = f"Words: {words_line}"
+            work_line = f"Words: {words_line} (series writing)"
         if self.step == "synthesize" and self._work_total_units:
             rate = self._work_rate or self._work_default_rate
             rate_line = f"{rate:.1f} {self._work_unit}/s"
@@ -357,15 +427,25 @@ class ProgressReporter:
             rate_line = "--"
         else:
             rate_line = f"{self.rate:.1f} tok/s" if self.rate is not None else "--"
+        if self.step == "synthesize":
+            eta_scope = "this chapter's audio"
+        elif self.step == "write_scene":
+            eta_scope = "series writing"
+        else:
+            eta_scope = f"{self.step or 'current step'} (not estimated)"
+        timestamp = datetime.now().astimezone().isoformat(
+            sep=" ", timespec="seconds"
+        )
         return "\n".join(
             [
+                f"Updated: {timestamp}",
                 book_line,
                 chapter_line,
                 f"Step: {self.step or '--'}",
                 *([f"Activity: {self.detail}"] if self.detail else []),
                 work_line,
                 f"Rate: {rate_line}",
-                f"ETA: {self.eta_text()}",
+                f"ETA: {self.eta_text()} ({eta_scope})",
             ]
         )
 
@@ -381,7 +461,7 @@ class ProgressReporter:
 
     def _log(self) -> None:
         """Append one timestamped line for this transition to progress.log."""
-        timestamp = datetime.now().isoformat(timespec="seconds")
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
         book = self.book if self.book is not None else "--"
         chapter = self.chapter if self.chapter is not None else "--"
         step = self.step or "--"
@@ -397,14 +477,20 @@ class ProgressReporter:
 
     def _refresh(self, *, batch: bool = False) -> None:
         """Update the display (live panel when possible, else plain print)."""
+        if self._on_update is not None:
+            try:
+                self._on_update(self.snapshot())
+            except Exception:
+                # A monitoring page must never interrupt book generation.
+                pass
         if self._live_ok:
             try:
                 if self._live is None:
                     self._live = _RichLive(
                         self.render(),
                         console=self._console,
-                        transient=True,
-                        refresh_per_second=4,
+                        transient=False,
+                        refresh_per_second=8,
                     )
                     self._live.start()
                 else:
