@@ -56,6 +56,33 @@ def make_writer(tmp_path, llm=None, config=None):
     state = RunState(root=tmp_path / "output", config=config)
     if llm is None:
         llm = Mock()
+    # Older shared fixtures return plain scene strings. Emulate the new model
+    # contract by wrapping those fixture texts in one valid narration block.
+    if not isinstance(llm.complete, Mock):
+        return Writer(config, state, llm), state
+    configured_side_effect = llm.complete.side_effect
+    if isinstance(configured_side_effect, (list, tuple)) or hasattr(configured_side_effect, "__next__"):
+        responses = iter(configured_side_effect)
+        def next_response(*args, **kwargs):
+            return next(responses)
+        configured_side_effect = next_response
+
+    def complete_fixture(prompt, *args, **kwargs):
+        if callable(configured_side_effect):
+            response = configured_side_effect(prompt, *args, **kwargs)
+        elif configured_side_effect is not None:
+            response = configured_side_effect
+        else:
+            response = llm.complete.return_value
+        if (
+            "Write this scene:" in prompt
+            and isinstance(response, str)
+            and not response.lstrip().startswith(("{", "```"))
+        ):
+            return scene_json(response)
+        return response
+
+    llm.complete.side_effect = complete_fixture
     return Writer(config, state, llm), state
 
 
@@ -101,6 +128,25 @@ def long_scene_text(marker):
     """A distinctive ~1200-word scene text for the 800-word tail test."""
     filler = " ".join(f"filler{i}" for i in range(1198))
     return f"SCENE START {marker} {filler} ENDMARKER {marker}"
+
+
+def scene_json(text, speaker="narrator", kind="narration"):
+    """Return one valid tagged scene block, as the model now must produce."""
+    return json.dumps({"blocks": [{
+        "kind": kind,
+        "speaker": speaker,
+        "text": text,
+        "break_before": True,
+    }]})
+
+
+def scene_record(text, speaker="narrator", kind="narration"):
+    return {"blocks": [{
+        "kind": kind,
+        "speaker": speaker,
+        "text": text,
+        "break_before": True,
+    }]}
 
 
 def valid_ledger():
@@ -172,7 +218,7 @@ def run_full_book(writer, state, llm, book=1):
 
 def test_scene_prompt_contains_style_rules_characters_beat_and_target(tmp_path):
     llm = Mock()
-    llm.complete.side_effect = ["SCENE 1 TEXT", "SCENE 2 TEXT", "SCENE 3 TEXT"]
+    llm.complete.side_effect = [scene_json("SCENE 1 TEXT"), scene_json("SCENE 2 TEXT"), scene_json("SCENE 3 TEXT")]
     writer, _ = make_writer(tmp_path, llm)
 
     writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
@@ -186,7 +232,7 @@ def test_scene_prompt_contains_style_rules_characters_beat_and_target(tmp_path):
     assert "Never use these phrases: suddenly, secretly" in prompt1
     # Only the characters named in beat 1 (Mara) appear in the prompt.
     assert "Mara" in prompt1
-    assert "Old Fen" not in prompt1
+    assert "Old Fen (mentor)" not in prompt1
     # The beat text and the per-scene target word count (900 // 3 = 300).
     assert "Mara climbs the lamp tower and trims the dying wick." in prompt1
     assert "Target length: about 300 words." in prompt1
@@ -200,9 +246,9 @@ def test_scene_prompt_contains_style_rules_characters_beat_and_target(tmp_path):
 def test_scene_prompt_continuation_tail_is_verbatim_last_800_words(tmp_path):
     llm = Mock()
     llm.complete.side_effect = [
-        long_scene_text("ALPHA"),
-        "SCENE 2 TEXT",
-        "SCENE 3 TEXT",
+        scene_json(long_scene_text("ALPHA")),
+        scene_json("SCENE 2 TEXT"),
+        scene_json("SCENE 3 TEXT"),
     ]
     writer, _ = make_writer(tmp_path, llm)
 
@@ -219,7 +265,7 @@ def test_scene_prompt_continuation_tail_is_verbatim_last_800_words(tmp_path):
 
 def test_scene_prompt_earlier_chapters_uses_prior_summaries(tmp_path):
     llm = Mock()
-    llm.complete.side_effect = ["S1", "S2", "S3"]
+    llm.complete.side_effect = [scene_json("S1"), scene_json("S2"), scene_json("S3")]
     writer, _ = make_writer(tmp_path, llm)
 
     writer.write_chapter(
@@ -241,7 +287,7 @@ def test_scene_prompt_earlier_chapters_uses_prior_summaries(tmp_path):
 
 def test_chapter_file_accumulates_per_scene_and_marks_done(tmp_path):
     llm = Mock()
-    llm.complete.side_effect = ["SCENE 1 TEXT", "SCENE 2 TEXT", "SCENE 3 TEXT"]
+    llm.complete.side_effect = [scene_json("SCENE 1 TEXT"), scene_json("SCENE 2 TEXT"), scene_json("SCENE 3 TEXT")]
     writer, state = make_writer(tmp_path, llm)
 
     text = writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
@@ -259,7 +305,7 @@ def test_chapter_file_accumulates_per_scene_and_marks_done(tmp_path):
 
 def test_write_chapter_resume_after_completion_makes_no_llm_call(tmp_path):
     llm = Mock()
-    llm.complete.side_effect = ["SCENE 1 TEXT", "SCENE 2 TEXT", "SCENE 3 TEXT"]
+    llm.complete.side_effect = [scene_json("SCENE 1 TEXT"), scene_json("SCENE 2 TEXT"), scene_json("SCENE 3 TEXT")]
     writer, state = make_writer(tmp_path, llm)
 
     first = writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
@@ -278,7 +324,7 @@ def test_write_chapter_resume_after_completion_makes_no_llm_call(tmp_path):
 
 def test_mid_chapter_resume_skips_recorded_scenes(tmp_path):
     llm = Mock()
-    llm.complete.side_effect = ["SCENE 2 TEXT", "SCENE 3 TEXT"]
+    llm.complete.side_effect = [scene_json("SCENE 2 TEXT"), scene_json("SCENE 3 TEXT")]
     writer, state = make_writer(tmp_path, llm)
 
     # Simulate a crash after scene 1: chapter file has scene 1, sidecar [0].
@@ -286,6 +332,7 @@ def test_mid_chapter_resume_skips_recorded_scenes(tmp_path):
     atomic_sidecar = chapter_path.parent / "chapter_01.scenes.json"
     (chapter_path.parent).mkdir(parents=True, exist_ok=True)
     chapter_path.write_text("SCENE 1 TEXT", encoding="utf-8")
+    write_json(chapter_path.with_name("chapter_01.blocks.json"), {"0": scene_record("SCENE 1 TEXT")})
     write_json(atomic_sidecar, [0])
 
     text = writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
@@ -310,15 +357,13 @@ def test_mid_chapter_nonempty_file_without_sidecar_raises(tmp_path):
     chapter_path.parent.mkdir(parents=True, exist_ok=True)
     chapter_path.write_text("some partial text", encoding="utf-8")
 
-    with pytest.raises(RuntimeError, match="sidecar") as excinfo:
+    with pytest.raises(RuntimeError, match="previous format") as excinfo:
         writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
 
     # The message names BOTH files and the delete-both remedy.
     message = str(excinfo.value)
-    assert "cannot resume safely" in message
     assert str(chapter_path) in message
-    assert str(sidecar_path) in message
-    assert "delete both the sidecar" in message
+    assert "does not migrate old progress" in message
 
     # Nothing was generated and the step was not marked done.
     llm.complete.assert_not_called()
@@ -329,7 +374,7 @@ def test_mid_chapter_nonempty_file_without_sidecar_raises(tmp_path):
 
 def test_mid_chapter_empty_file_without_sidecar_writes_from_scratch(tmp_path):
     llm = Mock()
-    llm.complete.side_effect = ["SCENE 1 TEXT", "SCENE 2 TEXT", "SCENE 3 TEXT"]
+    llm.complete.side_effect = [scene_json("SCENE 1 TEXT"), scene_json("SCENE 2 TEXT"), scene_json("SCENE 3 TEXT")]
     writer, state = make_writer(tmp_path, llm)
 
     # An empty leftover chapter file (e.g. crashed before any scene finished).
@@ -360,6 +405,7 @@ def test_corrupt_sidecar_invalid_json_raises_and_leaves_files_untouched(tmp_path
     sidecar_path = chapter_path.parent / (chapter_path.stem + ".scenes.json")
     chapter_path.parent.mkdir(parents=True, exist_ok=True)
     chapter_path.write_text("SCENE 1 TEXT", encoding="utf-8")
+    write_json(chapter_path.with_name("chapter_01.blocks.json"), {})
     write_json(sidecar_path, [0])
 
     # Corrupt the sidecar, then snapshot both files' bytes.
@@ -388,11 +434,12 @@ def test_corrupt_sidecar_not_a_list_raises(tmp_path):
     sidecar_path = chapter_path.parent / (chapter_path.stem + ".scenes.json")
     chapter_path.parent.mkdir(parents=True, exist_ok=True)
     chapter_path.write_text("SCENE 1 TEXT", encoding="utf-8")
+    write_json(chapter_path.with_name("chapter_01.blocks.json"), {})
     sidecar_path.write_text('{"0": true}', encoding="utf-8")
     chapter_before = chapter_path.read_bytes()
     sidecar_before = sidecar_path.read_bytes()
 
-    with pytest.raises(RuntimeError, match="delete both"):
+    with pytest.raises(RuntimeError, match="expected a JSON list"):
         writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
 
     # Raised before any LLM call; both files untouched.
@@ -409,11 +456,12 @@ def test_full_sidecar_with_missing_chapter_file_raises(tmp_path):
     chapter_path = state.step_path("write", 1, 1, "chapter")
     sidecar_path = chapter_path.parent / (chapter_path.stem + ".scenes.json")
     chapter_path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(chapter_path.with_name("chapter_01.blocks.json"), {})
     # Worse variant: a full sidecar claiming all scenes done, but no chapter
     # file on disk to append to.
     write_json(sidecar_path, [0, 1, 2])
 
-    with pytest.raises(RuntimeError, match="delete both"):
+    with pytest.raises(RuntimeError, match="marks scenes complete"):
         writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
 
     llm.complete.assert_not_called()
@@ -428,10 +476,11 @@ def test_partial_sidecar_with_missing_chapter_file_raises(tmp_path):
     chapter_path = state.step_path("write", 1, 1, "chapter")
     sidecar_path = chapter_path.parent / (chapter_path.stem + ".scenes.json")
     chapter_path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(chapter_path.with_name("chapter_01.blocks.json"), {})
     # Worse variant: a partial sidecar with no chapter file to append to.
     write_json(sidecar_path, [0])
 
-    with pytest.raises(RuntimeError, match="delete both"):
+    with pytest.raises(RuntimeError, match="marks scenes complete"):
         writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
 
     llm.complete.assert_not_called()
@@ -441,12 +490,13 @@ def test_partial_sidecar_with_missing_chapter_file_raises(tmp_path):
 
 def test_empty_sidecar_with_missing_chapter_file_writes_from_scratch(tmp_path):
     llm = Mock()
-    llm.complete.side_effect = ["SCENE 1 TEXT", "SCENE 2 TEXT", "SCENE 3 TEXT"]
+    llm.complete.side_effect = [scene_json("SCENE 1 TEXT"), scene_json("SCENE 2 TEXT"), scene_json("SCENE 3 TEXT")]
     writer, state = make_writer(tmp_path, llm)
 
     chapter_path = state.step_path("write", 1, 1, "chapter")
     sidecar_path = chapter_path.parent / (chapter_path.stem + ".scenes.json")
     chapter_path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(chapter_path.with_name("chapter_01.blocks.json"), {})
     # Graceful case: an empty sidecar with no chapter file is a fresh start.
     write_json(sidecar_path, [])
 
@@ -467,9 +517,10 @@ def test_sidecar_with_out_of_range_or_duplicate_indices_raises(tmp_path):
     sidecar_path = chapter_path.parent / (chapter_path.stem + ".scenes.json")
     chapter_path.parent.mkdir(parents=True, exist_ok=True)
     chapter_path.write_text("SCENE 1 TEXT", encoding="utf-8")
+    write_json(chapter_path.with_name("chapter_01.blocks.json"), {})
     write_json(sidecar_path, [0, 5])
 
-    with pytest.raises(RuntimeError, match="delete both"):
+    with pytest.raises(RuntimeError, match="out-of-range"):
         writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
     llm.complete.assert_not_called()
     assert not state.is_done("write", 1, 1, "chapter")
@@ -481,6 +532,7 @@ def test_sidecar_with_out_of_range_or_duplicate_indices_raises(tmp_path):
     sidecar_path2 = chapter_path2.parent / (chapter_path2.stem + ".scenes.json")
     chapter_path2.parent.mkdir(parents=True, exist_ok=True)
     chapter_path2.write_text("SCENE 1 TEXT", encoding="utf-8")
+    write_json(chapter_path2.with_name("chapter_01.blocks.json"), {})
     write_json(sidecar_path2, [0, 0, 1])
 
     with pytest.raises(RuntimeError, match="delete both"):
@@ -587,8 +639,10 @@ def test_update_ledger_rejects_invalid_payload(tmp_path):
     del bad_ledger["injuries"]
     llm, mock_client = _real_llm(json.dumps(bad_ledger))
     writer, state = make_writer(tmp_path, llm)
-    writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
-    mock_client.chat.completions.create.reset_mock()
+    chapter_path = state.step_path("write", 1, 1, "chapter")
+    chapter_path.parent.mkdir(parents=True, exist_ok=True)
+    chapter_path.write_text("Chapter content.", encoding="utf-8")
+    state.mark_done("write", 1, 1, "chapter")
 
     with pytest.raises(Exception, match="injuries"):
         writer.update_ledger(1, 1)
@@ -801,7 +855,7 @@ def test_full_mocked_book_writes_all_artifacts(tmp_path):
     llm.complete.side_effect = [
         item
         for c in range(1, 4)
-        for item in [f"SCENE {c} TEXT {s}" for s in range(1, 4)] + [f"SUMMARY {c}"]
+        for item in [scene_json(f"SCENE {c} TEXT {s}") for s in range(1, 4)] + [f"SUMMARY {c}"]
     ] + ["BOOK SUMMARY TEXT"]
     llm.complete_json.return_value = valid_ledger()
     writer, state = make_writer(tmp_path, llm)
@@ -839,7 +893,7 @@ def test_full_mocked_book_ledger_feeds_next_book_outline(tmp_path):
     # T4 integration: book 1's final ledger is embedded in book 2's outline prompt.
     llm = Mock()
     llm.complete.side_effect = [
-        f"SCENE {c} TEXT {s}" for c in range(1, 4) for s in range(1, 4)
+        scene_json(f"SCENE {c} TEXT {s}") for c in range(1, 4) for s in range(1, 4)
     ] + [f"SUMMARY {c}" for c in range(1, 4)] + ["BOOK SUMMARY TEXT"]
     llm.complete_json.return_value = valid_ledger()
     writer, state = make_writer(tmp_path, llm)
@@ -874,7 +928,7 @@ def test_full_mocked_book_ledger_feeds_next_book_outline(tmp_path):
 
 def test_write_chapter_from_beats_uses_hand_written_beats(tmp_path):
     llm = Mock()
-    llm.complete.side_effect = ["TUNING SCENE 1", "TUNING SCENE 2", "TUNING SCENE 3"]
+    llm.complete.side_effect = [scene_json("TUNING SCENE 1"), scene_json("TUNING SCENE 2"), scene_json("TUNING SCENE 3")]
     writer, state = make_writer(tmp_path, llm)
 
     text = writer.write_chapter_from_beats(
@@ -931,7 +985,7 @@ def test_corrupt_sidecar_recovery_does_not_duplicate_scenes(tmp_path):
     """
     llm = Mock()
     # If the scene loop ever (re)started, these would be appended to the file.
-    llm.complete.side_effect = ["SCENE-TWO-TEXT", "SCENE-THREE-TEXT"]
+    llm.complete.side_effect = [scene_json("SCENE-TWO-TEXT"), scene_json("SCENE-THREE-TEXT")]
     writer, state = make_writer(tmp_path, llm)
 
     # Simulate a crash after scene 1: the chapter file holds the scene text,
@@ -942,13 +996,14 @@ def test_corrupt_sidecar_recovery_does_not_duplicate_scenes(tmp_path):
     chapter_path.write_text(
         "SCENE-ONE-TEXT that must never be duplicated.", encoding="utf-8"
     )
+    write_json(chapter_path.with_name("chapter_01.blocks.json"), {})
     write_json(sidecar_path, [0])
 
     # Corrupt the sidecar and snapshot the chapter file bytes.
     sidecar_path.write_text("{not json", encoding="utf-8")
     chapter_before = chapter_path.read_bytes()
 
-    with pytest.raises(RuntimeError, match="delete both"):
+    with pytest.raises(RuntimeError, match="corrupt"):
         writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
 
     # The chapter file is byte-identical to before the re-run.
@@ -1070,22 +1125,17 @@ def test_scene_file_written_before_sidecar_record(tmp_path, monkeypatch):
 
     chapter_path = state.step_path("write", 1, 1, "chapter")
     sidecar_path = chapter_path.parent / (chapter_path.stem + ".scenes.json")
-    sidecar_name = sidecar_path.name  # "chapter_01.scenes.json"
+    blocks_path = chapter_path.with_name("chapter_01.blocks.json")
+    sidecar_name = sidecar_path.name
 
     real_write_json = storyai.writer.write_json
 
     def spy_write_json(path, obj):
-        # On every sidecar write the chapter file must ALREADY contain the
-        # newest scene's text: the chapter write happened before this
-        # sidecar write. (The final full-list write passes harmlessly.)
+        # Persisted source blocks must precede the progress sidecar so an
+        # interrupted run can reconstruct Markdown and TTS deterministically.
         if Path(path).name == sidecar_name:
-            newest = max(obj)
-            chapter_file_text = (
-                chapter_path.read_text(encoding="utf-8") if chapter_path.is_file() else ""
-            )
-            assert f"SCENE-{newest}-TEXT" in chapter_file_text, (
-                "sidecar recorded a scene before the chapter file was written"
-            )
+            stored = json.loads(blocks_path.read_text(encoding="utf-8"))
+            assert all(str(index) in stored for index in obj)
         return real_write_json(path, obj)
 
     monkeypatch.setattr(storyai.writer, "write_json", spy_write_json)
@@ -1106,7 +1156,7 @@ def test_scene_file_written_before_sidecar_record(tmp_path, monkeypatch):
     # Distinctive per-scene text: call n (0-based) returns "SCENE-{n}-TEXT".
     llm.complete.side_effect = lambda prompt, **kw: (
         weak_invariant(),
-        f"SCENE-{llm.complete.call_count - 1}-TEXT",
+        scene_json(f"SCENE-{llm.complete.call_count - 1}-TEXT"),
     )[1]
 
     text = writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())

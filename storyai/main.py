@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import webbrowser
 from pathlib import Path
@@ -39,7 +38,6 @@ from .assemble import assemble_chapter
 from .announce import announcement_segments
 from .config import Config
 from .dashboard import ProgressDashboard
-from .dialogue import tag_speakers
 from .finalize import finalize_book
 from .llm import LLMClient
 from .planner import Planner
@@ -130,9 +128,6 @@ def run_pipeline(
             arc_entry,
             prior_book_summary=prior_book_summary,
         )
-        bible_characters = bible.get("characters", [])
-        first_person_voice = _first_person_protagonist(config, bible)
-
         for chapter in range(1, config.chapters_per_book + 1):
             reporter.set_chapter(chapter, config.chapters_per_book)
             prior_summaries: Dict[int, str] = {}
@@ -158,17 +153,6 @@ def run_pipeline(
 
             reporter.set_step("summarize")
             writer.summarize_chapter(book, chapter)
-
-            reporter.set_step("tag_dialogue")
-            tag_speakers(
-                text,
-                bible_characters,
-                llm,
-                book,
-                chapter,
-                state,
-                first_person_protagonist=first_person_voice,
-            )
 
         reporter.set_step("book_summary")
         writer.book_summary(book)
@@ -200,25 +184,6 @@ def run_pipeline(
     reporter.finish()
 
 
-def _first_person_protagonist(config: Config, bible: Dict[str, Any]) -> Optional[str]:
-    """Return the protagonist name when narration is configured in first person."""
-    if not re.search(r"\bfirst[ -]person\b", config.pov, flags=re.IGNORECASE):
-        return None
-    for character in bible.get("characters", []):
-        if not isinstance(character, dict):
-            continue
-        name = character.get("name")
-        role = character.get("role", "")
-        if (
-            isinstance(name, str)
-            and name.strip()
-            and isinstance(role, str)
-            and "protagonist" in role.casefold()
-        ):
-            return name
-    return None
-
-
 def _audio_phase(
     config: Config,
     state: RunState,
@@ -240,7 +205,6 @@ def _audio_phase(
     if not bible_path.is_file():
         raise RuntimeError("bible.json missing — run the writing phase first")
     bible = _read_json(bible_path)
-    first_person_voice = _first_person_protagonist(config, bible)
     if reporter is not None:
         setter = getattr(engine, "set_progress_reporter", None)
         if callable(setter):
@@ -272,20 +236,6 @@ def _audio_phase(
                     "run the writing phase first"
                 )
             script = _read_json(script_path)
-            if first_person_voice:
-                # First-person narration and internal thoughts are the
-                # protagonist speaking in their own voice. Keep announcements
-                # on the dedicated narrator voice by adding them afterward.
-                script = dict(script)
-                script["segments"] = [
-                    {
-                        **segment,
-                        "speaker": first_person_voice,
-                    }
-                    if segment.get("speaker") == "narrator"
-                    else segment
-                    for segment in script["segments"]
-                ]
             # Prepend the narrator announcement segments in memory only;
             # the saved chapter_NN.script.json on disk stays untouched.
             script["segments"] = (

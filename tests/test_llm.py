@@ -64,12 +64,15 @@ def test_complete_returns_content_text():
 
 def test_complete_retries_on_network_error_then_succeeds():
     client, mock_client, sleeps = make_client()
+    fake_openai = _fake_openai_module()
     mock_client.chat.completions.create.side_effect = [
-        Exception("connection refused"),
+        fake_openai.APIConnectionError("connection refused"),
         response_with("ok"),
     ]
 
-    assert client.complete("ping") == "ok"
+    with patch.dict(sys.modules, {"openai": fake_openai}):
+        result = client.complete("ping")
+    assert result == "ok"
     assert mock_client.chat.completions.create.call_count == 2
     # Exponential backoff: one sleep between the two attempts.
     assert sleeps == [1.0]

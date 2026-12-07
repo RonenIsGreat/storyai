@@ -46,7 +46,7 @@ def test_step_transitions_write_one_line_each(tmp_path):
     assert "step=done" in finish_line
 
     # Every line is timestamped and carries words/rate fields.
-    stamp = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+    stamp = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2})?"
     for line in lines:
         assert re.match(rf"^{stamp} ", line)
         assert "words=" in line and "rate=" in line

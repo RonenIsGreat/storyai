@@ -91,13 +91,14 @@ Post-chapter steps
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import yaml
 
 from storyai.config import Config
-from storyai.llm import LLMClient
+from storyai.llm import LLMClient, strip_code_fences
 from storyai.state import RunState, atomic_write, write_json
 
 __all__ = ["Writer", "load_beats_yaml"]
@@ -108,6 +109,91 @@ _TAIL_WORDS = 800
 
 #: The five required top-level keys of a continuity ledger.
 LEDGER_KEYS = ("locations", "knowledge", "injuries", "items", "relationships")
+SCENE_BLOCKS_VERSION = 1
+
+
+def _first_person_protagonist(config: Config, bible: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Return the bible protagonist when config requests first-person POV."""
+    if not re.search(r"\bfirst[ -]person\b", config.pov, re.IGNORECASE):
+        return None
+    characters = bible.get("characters", []) if isinstance(bible, dict) else []
+    for character in characters:
+        if not isinstance(character, dict):
+            continue
+        name = character.get("name")
+        role = character.get("role", "")
+        if isinstance(name, str) and isinstance(role, str) and "protagonist" in role.casefold():
+            return name
+    return None
+
+
+def _validate_scene_blocks(
+    payload: Any,
+    character_names: set[str],
+    narration_speaker: str,
+) -> List[Dict[str, Any]]:
+    """Validate and normalize a model-generated, speaker-tagged scene."""
+    if not isinstance(payload, dict) or set(payload) != {"blocks"}:
+        raise ValueError("scene response must be an object with only a 'blocks' list")
+    blocks = payload["blocks"]
+    if not isinstance(blocks, list) or not blocks:
+        raise ValueError("scene 'blocks' must be a non-empty list")
+    normalized: List[Dict[str, Any]] = []
+    for index, block in enumerate(blocks):
+        if not isinstance(block, dict):
+            raise ValueError(f"blocks[{index}] must be an object")
+        kind = block.get("kind")
+        speaker = block.get("speaker")
+        text = block.get("text")
+        break_before = block.get("break_before", index == 0)
+        if kind not in {"narration", "dialogue"}:
+            raise ValueError(f"blocks[{index}].kind must be narration or dialogue")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"blocks[{index}].text must be a non-empty string")
+        if not isinstance(break_before, bool):
+            raise ValueError(f"blocks[{index}].break_before must be true or false")
+        if kind == "dialogue" and speaker not in character_names:
+            raise ValueError(
+                f"blocks[{index}] uses unknown dialogue speaker {speaker!r}; "
+                "use an exact character name from the cast"
+            )
+        if kind == "narration" and speaker != narration_speaker:
+            raise ValueError(
+                f"blocks[{index}] narration speaker must be {narration_speaker!r}"
+            )
+        normalized.append(
+            {
+                "kind": kind,
+                "speaker": speaker,
+                "text": text.strip(),
+                "break_before": break_before or index == 0,
+            }
+        )
+    return normalized
+
+
+def _render_blocks(blocks: List[Dict[str, Any]]) -> str:
+    """Render tagged blocks as readable prose, adding quotes to speech."""
+    output = ""
+    for index, block in enumerate(blocks):
+        if index:
+            output += "\n\n" if block["break_before"] else " "
+        text = block["text"]
+        output += f'"{text}"' if block["kind"] == "dialogue" else text
+    return output.strip()
+
+
+def _tts_segments(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Build the TTS script directly from the blocks used to render prose."""
+    return [
+        {
+            "speaker": block["speaker"],
+            "text": block["text"],
+            "kind": block["kind"],
+            "scene_break": index == 0 or block["break_before"],
+        }
+        for index, block in enumerate(blocks)
+    ]
 
 
 def load_beats_yaml(path: Path | str) -> List[str]:
@@ -160,6 +246,11 @@ class Writer:
         """Scene-progress sidecar next to the chapter file."""
         chapter_path = self._chapter_path(book, chapter)
         return chapter_path.parent / (chapter_path.stem + ".scenes.json")
+
+    def _blocks_path(self, book: int, chapter: int) -> Path:
+        """Canonical scene blocks; Markdown and TTS scripts are rendered from these."""
+        chapter_path = self._chapter_path(book, chapter)
+        return chapter_path.parent / (chapter_path.stem + ".blocks.json")
 
     # ------------------------------------------------------------------
     # Scene prompt
@@ -254,7 +345,18 @@ class Writer:
         else:
             continuation = "This is the start of the chapter."
 
-        # 5. The beat.  6. Target length.
+        characters = bible.get("characters", []) if isinstance(bible, dict) else []
+        character_names = [
+            character["name"]
+            for character in characters
+            if isinstance(character, dict)
+            and isinstance(character.get("name"), str)
+            and character["name"].strip()
+        ]
+        narration_speaker = _first_person_protagonist(cfg, bible) or "narrator"
+
+        # 5. The beat. 6. Target length. Speaker metadata is generated
+        # together with the scene so the TTS script needs no later inference.
         return (
             style
             + "\n\n"
@@ -271,6 +373,23 @@ class Writer:
             + beat
             + "\n\n"
             + f"Target length: about {target_words} words."
+            + "\n\n"
+            + "Return ONLY a JSON object with this shape: "
+            + '{"blocks":[{"kind":"narration|dialogue","speaker":"...",'
+            + '"text":"...","break_before":true}]}.\n'
+            + "Use one block for each narration passage or spoken turn. "
+            + "For dialogue, speaker must be exactly one of: "
+            + ", ".join(character_names)
+            + ". For narration, speaker must be exactly "
+            + repr(narration_speaker)
+            + ". Keep unspoken thoughts, quoted emphasis, and visible game text "
+            + "inside narration blocks; only words actually spoken by a person "
+            + "belong in dialogue blocks. Dialogue text must not include the "
+            + "outer quotation marks; the renderer adds them. Use break_before "
+            + "to mark paragraph breaks; set it false when narration directly "
+            + "continues around a spoken line, such as '"
+            + '"Great," I said.'
+            + "'. Preserve every word and punctuation in the scene."
         )
 
     # ------------------------------------------------------------------
@@ -291,7 +410,17 @@ class Writer:
         text is returned without any LLM call.
         """
         if self.state.is_done("write", book, chapter, "chapter"):
-            return self._chapter_path(book, chapter).read_text(encoding="utf-8")
+            chapter_path = self._chapter_path(book, chapter)
+            if (
+                self._blocks_path(book, chapter).is_file()
+                and self.state.is_done("dialogue", book, chapter, "script")
+            ):
+                return chapter_path.read_text(encoding="utf-8")
+            raise RuntimeError(
+                f"chapter {chapter_path} uses the previous untagged format. "
+                "This pipeline starts fresh and does not migrate old progress; "
+                "move or remove the output directory and rerun."
+            )
 
         beats = outline_entry.get("beats")
         if not isinstance(beats, list) or not beats:
@@ -301,42 +430,111 @@ class Writer:
 
         chapter_path = self._chapter_path(book, chapter)
         sidecar_path = self._sidecar_path(book, chapter)
+        blocks_path = self._blocks_path(book, chapter)
         existing_text = (
             chapter_path.read_text(encoding="utf-8") if chapter_path.is_file() else ""
         )
 
-        # Resume policy (see module docstring). Validation is purely
-        # read-only and happens before any LLM call or write.
+        if (sidecar_path.exists() or existing_text.strip()) and not blocks_path.is_file():
+            raise RuntimeError(
+                f"chapter {chapter_path} contains progress from the previous "
+                "format. This pipeline starts fresh and does not migrate old "
+                "progress; move or remove the output directory and rerun."
+            )
+        return self._write_structured_chapter(
+            book,
+            chapter,
+            beats,
+            bible,
+            prior_summaries,
+            target_words,
+        )
+
+    def _write_structured_chapter(
+        self,
+        book: int,
+        chapter: int,
+        beats: List[str],
+        bible: Optional[Dict[str, Any]],
+        prior_summaries: Dict[int, str],
+        target_words: int,
+    ) -> str:
+        """Generate tagged scene blocks and render Markdown + TTS together."""
+        chapter_path = self._chapter_path(book, chapter)
+        sidecar_path = self._sidecar_path(book, chapter)
+        blocks_path = self._blocks_path(book, chapter)
+        script_path = self.state.step_path("dialogue", book, chapter, "script")
+        narration_speaker = _first_person_protagonist(self.config, bible) or "narrator"
+        characters = bible.get("characters", []) if isinstance(bible, dict) else []
+        character_names = {
+            character["name"]
+            for character in characters
+            if isinstance(character, dict)
+            and isinstance(character.get("name"), str)
+            and character["name"].strip()
+        }
+
+        if blocks_path.is_file():
+            try:
+                scene_store = json.loads(blocks_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise RuntimeError(f"corrupt tagged scene artifact {blocks_path}: {exc}") from exc
+            if not isinstance(scene_store, dict):
+                raise RuntimeError(f"corrupt tagged scene artifact {blocks_path}: expected an object")
+        else:
+            scene_store = {}
+
+        for key, record in scene_store.items():
+            if not key.isdigit() or int(key) >= len(beats):
+                raise RuntimeError(f"corrupt tagged scene artifact {blocks_path}: invalid scene key {key!r}")
+            if not isinstance(record, dict) or set(record) != {"blocks"}:
+                raise RuntimeError(f"corrupt tagged scene artifact {blocks_path}: invalid scene {key}")
+            record["blocks"] = _validate_scene_blocks(
+                {"blocks": record["blocks"]}, character_names, narration_speaker
+            )
+
         if sidecar_path.is_file():
             completed = _load_scene_sidecar(sidecar_path, chapter_path)
-            for index in completed:
-                if index < 0 or index >= len(beats):
-                    raise RuntimeError(
-                        f"scene sidecar {sidecar_path} is corrupt: scene "
-                        f"index {index} is out of range for this chapter's "
-                        f"{len(beats)} beats; cannot resume safely. To fix, "
-                        f"delete both the sidecar ({sidecar_path}) and the "
-                        f"chapter file ({chapter_path}) and rerun."
-                    )
-            if completed and not existing_text.strip():
+            if any(index < 0 or index >= len(beats) for index in completed):
+                raise RuntimeError(f"scene sidecar {sidecar_path} contains an out-of-range scene index")
+            missing_blocks = [index for index in completed if str(index) not in scene_store]
+            if missing_blocks:
                 raise RuntimeError(
-                    f"scene sidecar {sidecar_path} records {len(completed)} "
-                    f"completed scene(s) but the chapter file {chapter_path} "
-                    f"is missing or empty; cannot resume safely (there is no "
-                    f"text to append to). To fix, delete both the sidecar "
-                    f"({sidecar_path}) and the chapter file ({chapter_path}) "
-                    f"and rerun."
+                    f"scene sidecar {sidecar_path} marks scenes complete but "
+                    f"{blocks_path} is missing them: {missing_blocks}"
                 )
         else:
-            if existing_text.strip():
-                raise RuntimeError(
-                    f"chapter file {chapter_path} is non-empty but its scene "
-                    f"sidecar {sidecar_path} is missing; cannot resume safely "
-                    f"(re-running would duplicate the text already written). "
-                    f"To fix, delete both the sidecar ({sidecar_path}) and "
-                    f"the chapter file ({chapter_path}) and rerun."
-                )
             completed = []
+        # The canonical block file is written before the sidecar. If a crash
+        # lands between those writes, recover the scene from its stored blocks.
+        completed = sorted(set(completed) | {int(key) for key in scene_store})
+
+        def render_artifacts() -> tuple[str, dict]:
+            markdown_scenes: List[str] = []
+            tts_segments: List[Dict[str, Any]] = []
+            for scene_index in range(len(beats)):
+                record = scene_store.get(str(scene_index))
+                if record is None:
+                    continue
+                blocks = record["blocks"]
+                markdown_scenes.append(_render_blocks(blocks))
+                tts_segments.extend(_tts_segments(blocks))
+            markdown = "\n\n".join(text for text in markdown_scenes if text).strip()
+            return markdown, {"segments": tts_segments, "source": "writer"}
+
+        def persist() -> str:
+            markdown, script = render_artifacts()
+            atomic_write(chapter_path, markdown)
+            if len(scene_store) == len(beats):
+                write_json(script_path, script)
+                self.state.mark_done("dialogue", book, chapter, "script")
+            return markdown
+
+        existing_text = persist() if scene_store else ""
+        if completed != sorted(completed):
+            raise RuntimeError(f"invalid scene completion state in {sidecar_path}")
+        if completed:
+            write_json(sidecar_path, completed)
 
         for index, beat in enumerate(beats):
             if index in completed:
@@ -344,17 +542,49 @@ class Writer:
             prompt = self._scene_prompt(
                 beat, bible, prior_summaries, chapter, existing_text, target_words
             )
-            scene_text = self.llm.complete(prompt, temperature=0.9).strip()
-            # Read-modify-atomic-write: append this scene, then atomically
-            # replace the file so a crash never leaves a torn chapter.
-            # File before sidecar (documented trade-off, see module docstring): a
-            # crash in between duplicates at most one scene; the inverse would drop it.
-            existing_text = (existing_text + "\n\n" if existing_text else "") + scene_text
-            atomic_write(chapter_path, existing_text)
+            prompt = (
+                "Return only valid JSON matching the scene block format in the prompt.\n\n"
+                + prompt
+            )
+            max_tokens = max(2048, int(target_words * 2.5 + 600))
+            narration = narration_speaker
+            raw = ""
+            scene_blocks: Optional[List[Dict[str, Any]]] = None
+            last_error = ""
+            for attempt in range(3):
+                request = prompt
+                if last_error:
+                    request += f"\n\nYour previous response was invalid: {last_error}. Return corrected JSON only."
+                raw = self.llm.complete(
+                    request, max_tokens=max_tokens, temperature=0.9
+                ).strip()
+                try:
+                    payload = json.loads(strip_code_fences(raw))
+                except json.JSONDecodeError as exc:
+                    last_error = str(exc)
+                    continue
+                try:
+                    scene_blocks = _validate_scene_blocks(
+                        payload, character_names, narration
+                    )
+                    break
+                except ValueError as exc:
+                    last_error = str(exc)
+            if scene_blocks is not None:
+                scene_store[str(index)] = {"blocks": scene_blocks}
+            else:
+                raise ValueError(
+                    f"could not get valid speaker-tagged scene {index + 1} "
+                    f"after 3 attempts: {last_error}"
+                )
+
+            # Canonical structured data goes first. Markdown and TTS are
+            # reproducible from it if the process stops during these writes.
+            write_json(blocks_path, scene_store)
             completed.append(index)
             write_json(sidecar_path, completed)
+            existing_text = persist()
 
-        # All scenes done: record the full list and mark the step done.
         write_json(sidecar_path, list(range(len(beats))))
         self.state.mark_done("write", book, chapter, "chapter")
         return existing_text

@@ -1,6 +1,7 @@
 """Tests for storyai.main: the per-book CLI pipeline (write, audio, finalize; fully mocked)."""
 
 import json
+import re
 import os
 import subprocess
 from pathlib import Path
@@ -98,8 +99,6 @@ def complete_json_side_effect(prompt, *args, **kwargs):
         return ARC
     if "chapter outline for book 1" in prompt or "chapter outline for book 2" in prompt:
         return OUTLINE
-    if "dialogue-tagging module" in prompt:
-        return {"1": "Mara"}
     if "Update the continuity ledger" in prompt:
         return LEDGER
     raise AssertionError(f"unexpected complete_json prompt: {prompt[:80]!r}")
@@ -107,7 +106,13 @@ def complete_json_side_effect(prompt, *args, **kwargs):
 
 def complete_side_effect(prompt, *args, **kwargs):
     if "Write this scene:" in prompt:
-        return "Mara walked through the dark streets, breathing hard."
+        match = re.search(r"For narration, speaker must be exactly '([^']+)'", prompt)
+        speaker = match.group(1) if match else "narrator"
+        return json.dumps({"blocks": [{
+            "kind": "narration", "speaker": speaker,
+            "text": "Mara walked through the dark streets, breathing hard.",
+            "break_before": True,
+        }]})
     if "Summarize the following chapter" in prompt:
         return "Mara fled through the city."
     if "one-paragraph summary of the whole book" in prompt:
@@ -299,8 +304,7 @@ def test_interrupted_run_resumes_without_redoing_book_one(env):
     _run(env)
     # Full first run (2 books x 2 chapters, 3 beats each):
     #   LLM: 2 bible/arc + 2 outlines + 12 scenes (2x2x3 beats)
-    #        + 4 chapter summaries + 0 dialogue-tagging (the mock scene
-    #        text has no quoted lines, so tag_speakers makes no LLM call)
+    #        + 4 chapter summaries
     #        + 2 book summaries + 4 ledger folds = 26
     #   synth: 4 (one per chapter)
     # The exact counts asserted below (12 LLM / 2 synth) are strictly less
@@ -337,14 +341,8 @@ def test_interrupted_run_resumes_without_redoing_book_one(env):
 
     _run(env)
 
-    # Book 2 only (empirically determined): 1 outline + 6 scenes
-    # (2 chapters x 3 beats) + 2 chapter summaries + 0 dialogue-tagging
-    # (the mock scene text has no quoted lines, so tag_speakers makes no
-    # LLM call) + 1 book summary + 2 ledger folds (ch1, ch2 final)
-    # = 12 LLM calls; 2 synth calls (one per regenerated chapter).
-    # The manifest expected 17 (itemized as 1 outline + 4 scenes
-    # + 4 summaries + 4 dialogue-tagging + 1 book summary + 2 ledger
-    # folds — that itemization itself sums to 16); the true count is 12.
+    # Book 2 only: 1 outline + 6 scenes + 2 summaries + 1 book summary
+    # + 2 ledger folds = 12 LLM calls; 2 synth calls.
     assert llm_call_count(env["llm"]) == 12
     assert env["engine"].synthesize_chapter.call_count == 2
 
@@ -499,6 +497,7 @@ def test_main_write_subcommand_returns_0(tmp_path, monkeypatch):
     engine_factory = MagicMock()
     monkeypatch.setattr(main, "LLMClient", llm_factory)
     monkeypatch.setattr(main, "create_engine", engine_factory)
+    monkeypatch.setattr(main, "_open_dashboard", lambda _url: None)
     write_beats = MagicMock()
     monkeypatch.setattr(main, "write_beats", write_beats)
     old_cwd = os.getcwd()
@@ -538,6 +537,7 @@ def test_main_audio_subcommand_returns_0(tmp_path, monkeypatch):
     config.dump(cfg_path)
     engine_factory = MagicMock()
     monkeypatch.setattr(main, "create_engine", engine_factory)
+    monkeypatch.setattr(main, "_open_dashboard", lambda _url: None)
     audio_phase = MagicMock()
     monkeypatch.setattr(main, "_audio_phase", audio_phase)
     old_cwd = os.getcwd()
@@ -584,7 +584,8 @@ def test_main_run_subcommand_returns_0(tmp_path, monkeypatch):
     assert isinstance(args[1], RunState)
     assert args[2] is llm_factory.return_value
     assert args[3] is engine_factory.return_value
-    assert kwargs == {"export": "m4b"}
+    assert kwargs["export"] == "m4b"
+    assert isinstance(kwargs["reporter"], ProgressReporter)
 
 
 def test_audio_phase_missing_script_raises(env):
@@ -770,6 +771,7 @@ def test_main_corrupt_prior_ledger_fails_with_actionable_error(
     monkeypatch.setattr(main, "LLMClient", llm_factory)
     monkeypatch.setattr(main, "create_engine", engine_factory)
     monkeypatch.setattr(main, "assemble_chapter", fake_assemble_chapter)
+    monkeypatch.setattr(main, "_open_dashboard", lambda _url: None)
     old_cwd = os.getcwd()
     os.chdir(tmp_path)
     try:

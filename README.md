@@ -12,11 +12,13 @@ run-state file, so **resume = re-scan of completed artifacts**.
    Flow: premise → series bible (`bible.json`) → arc plan (`arc.json`)
    → per-book outline (`outline.json`) → book title (LLM-generated,
    `book_XX/title.json`; used for the spoken announcement at book
-   start and the final folder name) → chapter Markdown
-   (`chapters/chapter_NN.md`).
+   start and the final folder name) → speaker-tagged scene blocks
+   (`chapters/chapter_NN.blocks.json`) → chapter Markdown and a TTS script
+   (`scripts/chapter_NN.script.json`) rendered from the same blocks.
+   Dialogue speakers are assigned while each scene is written; no later
+   speaker-inference pass is used.
 2. **Audio phase** — run with **KoboldCpp closed**, so the TTS model
-   never shares GPU memory with the LLM. Flow: chapter → speaker-tagged
-   TTS script (`scripts/chapter_NN.script.json`) → per-line audio →
+   never shares GPU memory with the LLM. Flow: TTS script → per-line audio →
    per-chapter loudness-normalized MP3 via `ffmpeg` (subprocess; no
    ffmpeg-python). The narrator speaks a short announcement at book
    start (the LLM-generated book title, and "Book N." for books after
@@ -65,8 +67,7 @@ after finalization does not redo the book.
 
 Every step saves its artifact atomically and records completion in the
 run-state file. Rerunning the pipeline re-scans the output tree and
-resumes at the first incomplete step — no manual cleanup, no re-doing
-finished work. A step whose artifact exists but is invalid fails
+resumes at the first incomplete step. A step whose artifact exists but is invalid fails
 the run with an actionable error naming the file (delete the
 artifact and its state.json entry to redo the step); it is not
 silently retried.
