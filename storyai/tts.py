@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from storyai.state import RunState, atomic_write
+from storyai.emotions import EMOTION_REFERENCES, normalize_emotion
 from storyai.voices import TtsEngine
 
 __all__ = [
@@ -73,13 +74,8 @@ QWEN_VOICEDESIGN_MODEL_ID = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
 #: The Qwen3-TTS Base checkpoint (clones a voice from a reference clip).
 QWEN_BASE_MODEL_ID = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 
-#: The fixed, varied sample used both as VoiceDesign ``text`` and clone
-#: ``ref_text``. The persona instruction shapes the timbre; this sample gives
-#: the cloned reference a few natural shifts in emotional delivery.
-QWEN_REFERENCE_TEXT = (
-    "Wait, what? That's wonderful! No, stay back! I... I'm sorry. "
-    "I didn't mean to hurt you."
-)
+#: Neutral sample retained for script segments without an explicit emotion.
+QWEN_REFERENCE_TEXT = EMOTION_REFERENCES["neutral"][0]
 
 
 def _cache_fingerprint(value: Any) -> str:
@@ -115,6 +111,7 @@ def _segment_fingerprint(engine: str, segment: dict, voices: Dict[str, dict]) ->
             "engine": engine,
             "text": segment["text"],
             "speaker": speaker,
+            "emotion": normalize_emotion(segment.get("emotion")),
             "voice": voices.get(speaker),
         }
     )
@@ -165,7 +162,16 @@ def _synthesize_cached_segment(
         units = max(len(segment["text"]), 1)
         if reporter is not None:
             reporter.begin_work_unit(units)
-        engine.synthesize(segment["text"], segment["speaker"], seg_path)
+        synthesize_segment = getattr(engine, "synthesize_segment", None)
+        if callable(synthesize_segment):
+            synthesize_segment(
+                segment["text"],
+                segment["speaker"],
+                seg_path,
+                normalize_emotion(segment.get("emotion")),
+            )
+        else:
+            engine.synthesize(segment["text"], segment["speaker"], seg_path)
         _write_cache_record(seg_path, fingerprint)
         if reporter is not None:
             reporter.finish_work_unit()
@@ -421,11 +427,10 @@ class KokoroEngine(TtsEngine):
 class Qwen3TtsEngine(TtsEngine):
     """Qwen3-TTS (qwen-tts) engine using the VoiceDesign reference-clip flow.
 
-    One reference clip is designed per character by the VoiceDesign model
-    from the entry's ``description`` and cached at the entry's
-    ``qwen3_voice`` path under the series dir (default
-    ``output/series/voices/``); every line is then synthesized by the
-    Base clone model against that clip. ``voices`` is the cast mapping
+    One reference clip is designed lazily per character/emotion pair by the
+    VoiceDesign model from the entry's ``description`` and cached under the
+    series dir (default ``output/series/voices/``); every line is synthesized
+    by the Base clone model against the matching clip. ``voices`` is the cast mapping
     from ``storyai.voices.cast_voices`` (``{name: {"engine", "preset",
     "kokoro_voice", "qwen3_voice", "description"}}``); it may be passed
     at construction or is set by :meth:`synthesize_chapter` before the
@@ -504,20 +509,38 @@ class Qwen3TtsEngine(TtsEngine):
                     dtype=torch.bfloat16,
                 )
 
-    def _ensure_reference_clip(self, entry: dict, voice_ref: str) -> Path:
-        """Return the character's designed reference clip, designing it if absent.
+    def _ensure_reference_clip(
+        self, entry: dict, voice_ref: str, emotion: str = "neutral"
+    ) -> Path:
+        """Return the designed clip for this character/emotion pair.
 
         The clip lives at the entry's ``qwen3_voice`` path under the
         series dir (``self._series_dir`` when set by
         :meth:`synthesize_chapter`, else the default ``output/series``).
         If the file exists and is non-empty it is returned as-is;
-        otherwise the VoiceDesign model designs it from the entry's
-        ``description`` (text = :data:`QWEN_REFERENCE_TEXT`), the first
-        wav is resampled to :data:`SAMPLE_RATE` and written atomically.
+        otherwise VoiceDesign designs it from the character persona and
+        matching emotion prompt, and the WAV is cached atomically.
         """
+        emotion = normalize_emotion(emotion)
         series_dir = self._series_dir if self._series_dir is not None else Path("output") / "series"
-        clip = series_dir / entry["qwen3_voice"]
-        if clip.is_file() and clip.stat().st_size > 0:
+        base_clip = series_dir / entry["qwen3_voice"]
+        if emotion == "neutral":
+            clip = base_clip
+        else:
+            clip = base_clip.with_name(
+                f"{base_clip.stem}_{emotion}{base_clip.suffix}"
+            )
+        reference_text, emotion_instruct = EMOTION_REFERENCES[emotion]
+        fingerprint = _cache_fingerprint(
+            {
+                "voice_ref": voice_ref,
+                "description": entry.get("description", ""),
+                "emotion": emotion,
+                "reference_text": reference_text,
+                "emotion_reference_version": 1,
+            }
+        )
+        if _cache_matches(clip, fingerprint):
             return clip
         position = self._voice_position.get(voice_ref)
         voice_count = f" ({position}/{self._voice_total})" if position else ""
@@ -525,14 +548,18 @@ class Qwen3TtsEngine(TtsEngine):
         self._load_models()
         _report_progress(self, f"Designing reference voice for {voice_ref}{voice_count}…")
         wavs, sr = self._voice_model.generate_voice_design(
-            text=QWEN_REFERENCE_TEXT,
+            text=reference_text,
             language="English",
-            instruct=entry["description"],
+            instruct=(
+                f"{entry['description']}. {emotion_instruct} "
+                "Maintain the same recognizable vocal identity."
+            ),
         )
         samples = [float(sample) for sample in wavs[0]]
         if sr != SAMPLE_RATE:
             samples = _resample(samples, sr, SAMPLE_RATE)
         _write_wav(clip, _samples_to_pcm16(samples))
+        _write_cache_record(clip, fingerprint)
         return clip
 
     def synthesize(self, text: str, voice_ref: str, out_path: Path) -> None:
@@ -546,6 +573,12 @@ class Qwen3TtsEngine(TtsEngine):
         (see :meth:`_ensure_reference_clip`) and resampled to
         :data:`SAMPLE_RATE`.
         """
+        self.synthesize_segment(text, voice_ref, out_path, "neutral")
+
+    def synthesize_segment(
+        self, text: str, voice_ref: str, out_path: Path, emotion: str = "neutral"
+    ) -> None:
+        """Synthesize a line against the speaker's reference for *emotion*."""
         out_path = Path(out_path)
         if out_path.exists() and out_path.stat().st_size > 0:
             return
@@ -553,13 +586,15 @@ class Qwen3TtsEngine(TtsEngine):
         if entry is None:
             known = ", ".join(sorted(self._voices)) or "(none set)"
             raise ValueError(f"unknown voice_ref {voice_ref!r}; known refs: {known}")
-        clip = self._ensure_reference_clip(entry, voice_ref)
+        emotion = normalize_emotion(emotion)
+        clip = self._ensure_reference_clip(entry, voice_ref, emotion)
         self._load_models()
+        reference_text = EMOTION_REFERENCES[emotion][0]
         wavs, sr = self._model.generate_voice_clone(
             text=text,
             language="English",
             ref_audio=str(clip),
-            ref_text=QWEN_REFERENCE_TEXT,
+            ref_text=reference_text,
         )
         samples = [float(sample) for sample in wavs[0]]
         if sr != SAMPLE_RATE:

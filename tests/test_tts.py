@@ -28,6 +28,7 @@ from storyai.tts import (
     Qwen3TtsEngine,
     make_silence_frames,
 )
+from storyai.emotions import EMOTION_REFERENCES
 from storyai.voices import create_engine
 
 CLIP_FRAMES = SAMPLE_RATE  # 1.0 s per fake clip
@@ -314,7 +315,8 @@ def test_qwen3_synthesize_uses_character_reference_clip(tmp_path):
     engine._series_dir = tmp_path / "series"
     clip = engine._series_dir / "voices" / "Mara.wav"
     clip.parent.mkdir(parents=True)
-    clip.write_bytes(b"ref-clip-bytes")
+    engine._ensure_reference_clip(VOICES["Mara"], "Mara")
+    voice_model.design_calls.clear()
     out = tmp_path / "out.wav"
 
     engine.synthesize("hello", "Mara", out)
@@ -339,7 +341,8 @@ def test_qwen3_synthesize_designs_reference_clip_when_missing(tmp_path):
     engine.synthesize("hello", "Mara", tmp_path / "a.wav")
 
     assert len(voice_model.design_calls) == 1
-    assert voice_model.design_calls[0]["instruct"] == "a warm young woman"
+    assert voice_model.design_calls[0]["instruct"].startswith("a warm young woman.")
+    assert "emotion" in voice_model.design_calls[0]["instruct"]
     assert clip.is_file() and clip.stat().st_size > 0
 
     # Second line for the same character reuses the cached clip: no second design.
@@ -347,6 +350,42 @@ def test_qwen3_synthesize_designs_reference_clip_when_missing(tmp_path):
 
     assert len(voice_model.design_calls) == 1
     assert len(model.calls) == 2
+
+
+def test_qwen3_uses_per_emotion_reference_clip_for_each_segment(tmp_path):
+    state = make_state(tmp_path)
+    model = FakeQwenModel()
+    voice_model = FakeVoiceModel()
+    engine = Qwen3TtsEngine(
+        make_config(tts_engine="qwen3tts"),
+        voices=VOICES,
+        model=model,
+        voice_model=voice_model,
+    )
+    engine._series_dir = tmp_path / "series"
+    script = {
+        "segments": [
+            {"speaker": "Mara", "text": "We can do this.", "kind": "dialogue", "emotion": "neutral"},
+            {"speaker": "Mara", "text": "Get away from her!", "kind": "dialogue", "emotion": "angry"},
+        ]
+    }
+
+    engine.synthesize_chapter(
+        script,
+        VOICES,
+        state.step_path("audio", 1, 1, "synth"),
+        book=1,
+        chapter=1,
+        state=state,
+    )
+
+    assert len(voice_model.design_calls) == 2
+    assert len(model.calls) == 2
+    assert model.calls[0]["ref_audio"].endswith("Mara.wav")
+    assert model.calls[1]["ref_audio"].endswith("Mara_angry.wav")
+    assert model.calls[0]["ref_text"] == EMOTION_REFERENCES["neutral"][0]
+    assert model.calls[1]["ref_text"] == EMOTION_REFERENCES["angry"][0]
+    assert "controlled anger" in voice_model.design_calls[1]["instruct"]
 
 
 def test_qwen3_synthesize_unknown_ref_raises(tmp_path):
@@ -431,6 +470,30 @@ def test_qwen3_changed_speaker_regenerates_only_that_segment(tmp_path):
     assert model.calls[-1]["text"] == "Line one."
     assert model.calls[-1]["ref_audio"].endswith("narrator.wav")
     assert len(voice_model.design_calls) == 2
+
+
+def test_qwen3_changed_emotion_regenerates_only_that_segment(tmp_path):
+    state = make_state(tmp_path)
+    model = FakeQwenModel()
+    voice_model = FakeVoiceModel()
+    engine = Qwen3TtsEngine(
+        make_config(tts_engine="qwen3tts"), model=model, voice_model=voice_model
+    )
+    out = state.step_path("audio", 1, 1, "synth")
+    script = make_script()
+    script["segments"][1]["emotion"] = "happy"
+    engine.synthesize_chapter(script, VOICES, out, book=1, chapter=1, state=state)
+    assert len(model.calls) == 4
+
+    changed_script = make_script()
+    changed_script["segments"][1]["emotion"] = "angry"
+    engine.synthesize_chapter(
+        changed_script, VOICES, out, book=1, chapter=1, state=state
+    )
+
+    assert len(model.calls) == 5
+    assert model.calls[-1]["text"] == "Line one."
+    assert model.calls[-1]["ref_audio"].endswith("Mara_angry.wav")
 
 
 def test_qwen3_resamples_to_sample_rate(tmp_path):
@@ -657,7 +720,8 @@ def test_qwen3_synthesize_pins_real_voice_clone_api(tmp_path, monkeypatch):
     # the character's description.
     design = by_id[QWEN_VOICEDESIGN_MODEL_ID]
     assert len(design.design_calls) == 1
-    assert design.design_calls[0]["instruct"] == "a warm young woman"
+    assert design.design_calls[0]["instruct"].startswith("a warm young woman.")
+    assert "emotion" in design.design_calls[0]["instruct"]
     # The Base model cloned the line against the designed reference clip.
     base = by_id[QWEN_BASE_MODEL_ID]
     assert len(base.clone_calls) == 1

@@ -98,6 +98,7 @@ from typing import Any, Dict, List, Optional
 import yaml
 
 from storyai.config import Config
+from storyai.emotions import EMOTION_LABELS, normalize_emotion
 from storyai.llm import LLMClient, strip_code_fences
 from storyai.state import RunState, atomic_write, write_json
 
@@ -146,12 +147,19 @@ def _validate_scene_blocks(
         speaker = block.get("speaker")
         text = block.get("text")
         break_before = block.get("break_before", index == 0)
+        raw_emotion = block.get("emotion", "neutral")
+        emotion = normalize_emotion(raw_emotion)
         if kind not in {"narration", "dialogue"}:
             raise ValueError(f"blocks[{index}].kind must be narration or dialogue")
         if not isinstance(text, str) or not text.strip():
             raise ValueError(f"blocks[{index}].text must be a non-empty string")
         if not isinstance(break_before, bool):
             raise ValueError(f"blocks[{index}].break_before must be true or false")
+        if not isinstance(raw_emotion, str) or raw_emotion.strip().casefold() not in EMOTION_LABELS:
+            raise ValueError(
+                f"blocks[{index}].emotion must be one of: "
+                + ", ".join(sorted(EMOTION_LABELS))
+            )
         if kind == "dialogue" and speaker not in character_names:
             raise ValueError(
                 f"blocks[{index}] uses unknown dialogue speaker {speaker!r}; "
@@ -167,6 +175,7 @@ def _validate_scene_blocks(
                 "speaker": speaker,
                 "text": text.strip(),
                 "break_before": break_before or index == 0,
+                "emotion": emotion,
             }
         )
     return normalized
@@ -191,6 +200,7 @@ def _tts_segments(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "text": block["text"],
             "kind": block["kind"],
             "scene_break": index == 0 or block["break_before"],
+            "emotion": block["emotion"],
         }
         for index, block in enumerate(blocks)
     ]
@@ -388,7 +398,7 @@ class Writer:
             + "\n\n"
             + "Return ONLY a JSON object with this shape: "
             + '{"blocks":[{"kind":"narration|dialogue","speaker":"...",'
-            + '"text":"...","break_before":true}]}.\n'
+            + '"text":"...","break_before":true,"emotion":"neutral"}]}.\n'
             + "Use one block for each narration passage or spoken turn. "
             + "For dialogue, speaker must be exactly one of: "
             + ", ".join(character_names)
@@ -401,7 +411,14 @@ class Writer:
             + (", ".join(game_speakers) if game_speakers else "the cast member identified as the game/system voice")
             + ". Keep Daniel's descriptions, reactions, and unspoken thoughts "
             + "as narration. Only words emitted by another character or the "
-            + "game/system belong in dialogue blocks. Dialogue text must not include the "
+            + "game/system belong in dialogue blocks. Give every block its "
+            + "dominant vocal emotion: "
+            + ", ".join(sorted(EMOTION_LABELS))
+            + ". Use neutral only when the delivery is genuinely neutral. "
+            + "Choose the emotion conveyed by the words and context, not merely "
+            + "the subject matter. Keep one emotion per narration passage or "
+            + "spoken turn; split a passage if its delivery clearly changes. "
+            + "Dialogue text must not include the "
             + "outer quotation marks; the renderer adds them. Use break_before "
             + "to mark paragraph breaks; set it false when narration directly "
             + "continues around a spoken line, such as '"

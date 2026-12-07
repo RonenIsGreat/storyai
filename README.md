@@ -12,7 +12,7 @@ run-state file, so **resume = re-scan of completed artifacts**.
    Flow: premise → series bible (`bible.json`) → arc plan (`arc.json`)
    → per-book outline (`outline.json`) → book title (LLM-generated,
    `book_XX/title.json`; used for the spoken announcement at book
-   start and the final folder name) → speaker-tagged scene blocks
+   start and the final folder name) → speaker-tagged, emotion-tagged scene blocks
    (`chapters/chapter_NN.blocks.json`) → chapter Markdown and a TTS script
    (`scripts/chapter_NN.script.json`) rendered from the same blocks.
    Dialogue speakers are assigned while each scene is written; no later
@@ -29,6 +29,10 @@ run-state file, so **resume = re-scan of completed artifacts**.
 TTS v1 uses the **Qwen3-TTS** engine by default
 (`tts_engine: qwen3tts`); **Kokoro** (preset voice list) remains
 available as the alternative engine (`tts_engine: kokoro`).
+Qwen3-TTS creates and caches an emotion-specific reference clip as needed
+for each character, then clones each script segment from the matching
+speaker/emotion reference. Supported scene emotions include neutral, happy,
+sad, angry, afraid, excited, sarcastic, curious, disgusted, and embarrassed.
 
 ## Output layout
 

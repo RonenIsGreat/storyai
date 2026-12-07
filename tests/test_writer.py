@@ -130,22 +130,24 @@ def long_scene_text(marker):
     return f"SCENE START {marker} {filler} ENDMARKER {marker}"
 
 
-def scene_json(text, speaker="narrator", kind="narration"):
+def scene_json(text, speaker="narrator", kind="narration", emotion="neutral"):
     """Return one valid tagged scene block, as the model now must produce."""
     return json.dumps({"blocks": [{
         "kind": kind,
         "speaker": speaker,
         "text": text,
         "break_before": True,
+        "emotion": emotion,
     }]})
 
 
-def scene_record(text, speaker="narrator", kind="narration"):
+def scene_record(text, speaker="narrator", kind="narration", emotion="neutral"):
     return {"blocks": [{
         "kind": kind,
         "speaker": speaker,
         "text": text,
         "break_before": True,
+        "emotion": emotion,
     }]}
 
 
@@ -284,7 +286,7 @@ def test_game_message_uses_game_character_voice_in_script(tmp_path):
     llm = Mock()
     system_name = "The Moderator (Entity 0)"
     llm.complete.side_effect = [
-        scene_json("[WELCOME TO THE GAME]", system_name, "dialogue"),
+        scene_json("[WELCOME TO THE GAME]", system_name, "dialogue", "excited"),
         scene_json("I stared at the glowing window.", "narrator"),
         scene_json("I looked for an exit.", "narrator"),
     ]
@@ -306,6 +308,7 @@ def test_game_message_uses_game_character_voice_in_script(tmp_path):
         "text": "[WELCOME TO THE GAME]",
         "kind": "dialogue",
         "scene_break": True,
+        "emotion": "excited",
     }
     first_prompt = llm.complete.call_args_list[0].args[0]
     assert "text displayed in game windows, as dialogue" in first_prompt
