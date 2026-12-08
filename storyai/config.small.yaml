@@ -1,44 +1,44 @@
 # BookForge configuration — SMALL TEST (smoke run, not a real series).
 #
 # Use with:  python -m bookforge.main --config bookforge/config.small.yaml run
-#
-# 1 book x 3 chapters x ~600 words = ~1,800 words.
-# Short sci-fi comedy adventure to test pacing, dialogue,
-# absurdity, and first-person voice.
 
 premise: >-
-  Marcus Vance, a disgraced former sommelier working the graveyard shift at a
-  run-down 24-hour laundromat, discovers a glowing, sentient dumpster behind
-  the building that acts as an interdimensional pawn shop. Aliens, demons, and
-  rogue time-travelers drop off bizarre contraband in exchange for Earth
-  garbage. When a frantic galactic bounty hunter accidentally leaves behind a
-  briefcase containing a hyper-intelligent, foul-mouthed severed alien
-  head—and an explosive collar snaps onto Marcus's neck—he has until sunrise
-  to fence the head, dodge intergalactic hitmen, and survive his shift without
-  ruining a regular customer's delicate cashmere sweaters.
-genre: Sci-Fi Comedy, Urban Fantasy, Action Adventure
+    Seventeen-year-old Alex moves to a small coastal town after his parents'
+    divorce, determined to spend his final summer before university keeping
+    to himself. Then he meets Mia, a funny, stubborn girl who works at the
+    local bookshop and has a habit of leaving anonymous letters inside the
+    books she sells. When Alex accidentally discovers one of her letters,
+    he writes back without revealing his identity. Soon, the two begin
+    exchanging letters, sharing secrets, and falling for each other.
+    There's just one problem: they are already falling in love with each
+    other in real life, without knowing they're the same two people writing
+    those letters. And when summer ends, one of them is leaving town forever.
+genre: Young Adult Romance, Coming-of-Age, Romantic Comedy
 tone: >-
-  Fast-paced, chaotic, cynical, and aggressively irreverent. Lean heavily into
-  dark slapstick, filthy workplace banter, absurd sci-fi bureaucracy, and crude
-  body humor. Keep the stakes genuinely lethal while making the monsters and
-  aliens petty, neurotic, and obsessed with mundane Earth trash. Use punchy,
-  direct, contemporary prose with short sentences and sharp dialogue. Avoid
-  poetic descriptions, technobabble, or overly formal narration.
-audience: adult readers of comedic sci-fi and urban fantasy who enjoy
-  fast-paced chaos, blue-collar protagonists, and crude, edgy humor
+    Heartwarming, funny, emotional, and bittersweet. Focus on the excitement
+    and awkwardness of first love, teenage friendships, jealousy, misunderstandings,
+    vulnerability, and romantic tension. Use natural, contemporary teenage
+    dialogue, witty banter, and believable emotional reactions. Make the romance
+    develop gradually through small gestures, meaningful conversations, and
+    shared experiences. Keep the characters relatable and imperfect. Avoid
+    overly dramatic clichés, unrealistic dialogue, and overly poetic descriptions.
+    audience: Teenagers and young adult readers who enjoy wholesome romance,
+    coming-of-age stories, emotional connections, and first-love experiences.
+audience: Teenagers
 num_books: 1
-chapters_per_book: 3
+chapters_per_book: 1
 words_per_chapter: 600
 pov: >-
-  First-person narration in Marcus Vance's voice. Marcus tells the story as
-  "I" and "me," filtering intergalactic madness through the exhausted,
-  sarcastic perspective of a guy who just wants to mop the floor and go home.
-  Stay strictly inside Marcus's sensory perception and immediate thoughts.
+    First-person narration with alternating perspectives between Alex and Mia.
+    Each chapter should clearly establish whose perspective is being told.
+    Stay strictly inside the current narrator's sensory perception, thoughts,
+    feelings, and immediate experiences. Give both characters distinct voices
+    and personalities.
 llm_model_path: "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf"
 llm_context_size: 12288
 llm_gpu_layers: -1
 avoid_phrases:
-- "suddenly"
-- "all of a sudden"
-- "little did he know"
-- "let out a breath he didn't know he was holding"
+  - "suddenly"
+  - "all of a sudden"
+  - "little did he know"
+  - "let out a breath he didn't know he was holding"
