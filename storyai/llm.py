@@ -1,25 +1,25 @@
-"""LLM client: one helper for every JSON-producing call.
+"""In-process GGUF client and JSON validation for all LLM calls.
 
-Wraps an OpenAI-compatible ``/v1/chat/completions`` endpoint (KoboldCpp)
-and adds schema validation with bounded retries: the response is parsed
-as JSON and checked against the expected shape, and on failure the call
-is retried up to a fixed number of times before raising.
+Loads a local GGUF through llama.cpp and adds schema validation with
+bounded retries: responses are parsed as JSON and checked against the
+expected shape before being accepted.
 
 Grammar-constrained decoding is a fallback only; retry-based JSON
 validation is the v1 approach.
 
-The ``openai`` package is imported lazily (only when a real client is
-constructed without an injected one), so this module can be imported
-and tested without the package installed.
+The ``llama-cpp-python`` package is imported lazily, so this module can
+be imported and tested without the native runtime installed.
 """
 
 from __future__ import annotations
 
+import gc
 import json
 import math
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Union
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
 
 __all__ = [
     "LLMError",
@@ -30,7 +30,7 @@ __all__ = [
 
 
 class LLMError(Exception):
-    """Raised when the LLM endpoint fails after all retries are exhausted.
+    """Raised when the local LLM fails or returns invalid output.
 
     The message includes the underlying cause (network error, HTTP status
     or JSON/schema validation problem).
@@ -42,9 +42,7 @@ class _InvalidContentError(Exception):
 
     Raised when a completion's ``message.content`` is null, empty,
     whitespace-only, or not a string. It carries ``status_code = 500`` so
-    :meth:`LLMClient._is_retryable` classifies it as a server-side failure
-    (exponential-backoff retry) whether or not the ``openai`` package is
-    installed.
+    :meth:`LLMClient._is_retryable` retries it with exponential backoff.
     """
 
     status_code = 500
@@ -116,33 +114,27 @@ def validate_schema(obj: Any, spec: Dict[str, Any]) -> None:
 
 
 class LLMClient:
-    """OpenAI-compatible chat client pointed at a local LLM (KoboldCpp).
+    """In-process llama.cpp client for a local GGUF model.
 
-    ``llm_url`` should be the OpenAI-compatible root, e.g.
-    ``http://localhost:5001/v1``. It is passed straight through as the
-    SDK's ``base_url`` (trailing slash stripped); the SDK appends
-    ``/chat/completions`` itself.
-
-    Pass ``client=<mock or real OpenAI client>`` to inject a client
-    (used by tests so the ``openai`` package is not required).
+    The native runtime loads lazily, so audio-only and state-inspection
+    commands don't load the writing model. Pass ``client`` to inject an
+    OpenAI-shaped mock in unit tests.
     """
-
-    #: Model name sent to the endpoint; KoboldCpp serves whatever is loaded.
-    MODEL = "local"
     _CONTEXT_SAFETY_TOKENS = 512
     _MAX_LENGTH_RETRIES = 2
 
     def __init__(
         self,
-        llm_url: str,
+        model_path: str | Path,
         *,
         client: Optional[Any] = None,
         context_size: int = 12288,
+        gpu_layers: int = -1,
         max_retries: int = 3,
         backoff_base: float = 1.0,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        self.base_url = llm_url.rstrip("/")
+        self.model_path = Path(model_path)
         if (
             not isinstance(context_size, int)
             or isinstance(context_size, bool)
@@ -150,14 +142,79 @@ class LLMClient:
         ):
             raise ValueError("context_size must be an integer >= 1024")
         self.context_size = context_size
+        if (
+            not isinstance(gpu_layers, int)
+            or isinstance(gpu_layers, bool)
+            or gpu_layers < -1
+        ):
+            raise ValueError("gpu_layers must be -1 (all) or a non-negative integer")
+        self.gpu_layers = gpu_layers
         self.max_retries = max_retries
         self.backoff_base = backoff_base
         self._sleep = sleep
-        if client is None:
-            import openai  # lazy: not needed when a client is injected
-
-            client = openai.OpenAI(base_url=self.base_url)
         self.client = client
+        self._model = None
+
+    def _load_model(self):
+        """Load the configured GGUF on demand, requiring GPU support."""
+        if self.client is not None:
+            return self.client
+        if self._model is not None:
+            return self._model
+        if not self.model_path.is_file():
+            raise LLMError(f"GGUF model file not found: {self.model_path}")
+        try:
+            # On Windows this registers PyTorch's CUDA DLL directory, which
+            # the llama.cpp CUDA wheel depends on for cublas/cudart.
+            import torch
+        except ImportError:
+            torch = None
+        if (
+            self.gpu_layers != 0
+            and torch is not None
+            and not torch.cuda.is_available()
+        ):
+            raise LLMError(
+                "CUDA is unavailable to PyTorch. Install the CUDA-enabled "
+                "PyTorch build before loading the GGUF with GPU layers."
+            )
+        try:
+            import llama_cpp
+        except ImportError as exc:
+            raise LLMError(
+                "llama-cpp-python is not installed. Install the CUDA-enabled "
+                "build using the command in INSTALL.md."
+            ) from exc
+        if self.gpu_layers != 0 and not llama_cpp.llama_supports_gpu_offload():
+            raise LLMError(
+                "llama-cpp-python was installed without GPU offload support. "
+                "Reinstall its CUDA-enabled build; StoryAI will not silently "
+                "run the GGUF on CPU."
+            )
+        print(
+            f"Loading GGUF model: {self.model_path} "
+            f"(context {self.context_size:,}, GPU layers {self.gpu_layers})"
+        )
+        try:
+            self._model = llama_cpp.Llama(
+                model_path=str(self.model_path),
+                n_ctx=self.context_size,
+                n_gpu_layers=self.gpu_layers,
+                verbose=False,
+            )
+        except Exception as exc:  # noqa: BLE001 - native runtime errors vary
+            raise LLMError(f"Could not load GGUF model {self.model_path}: {exc}") from exc
+        return self._model
+
+    def close(self) -> None:
+        """Release the model and its GPU allocations so Qwen3-TTS can run."""
+        model, self._model = self._model, None
+        if model is not None:
+            close = getattr(model, "close", None)
+            if callable(close):
+                close()
+            del model
+            gc.collect()
 
     # ------------------------------------------------------------------
     # Plain completion
@@ -171,9 +228,8 @@ class LLMClient:
     ) -> str:
         """Send one chat completion and return the content string.
 
-        Retries with exponential backoff on network errors and 5xx
-        responses; any other API error raises :class:`LLMError`
-        immediately.
+        Retries with exponential backoff on transient 5xx-like runtime
+        errors; other failures raise :class:`LLMError` immediately.
         """
         messages: List[Dict[str, str]] = []
         if system:
@@ -186,7 +242,7 @@ class LLMClient:
             raise LLMError(
                 "The prompt leaves too little room for a response in the configured "
                 f"{self.context_size:,}-token context. Shorten or split this request, "
-                "or increase KoboldCpp --contextsize and llm_context_size together."
+                "or increase llm_context_size to match the model's supported context."
             )
         request_tokens = min(max_tokens, max_allowed)
 
@@ -196,14 +252,35 @@ class LLMClient:
             content = None
             for attempt in range(self.max_retries):
                 try:
-                    response = self.client.chat.completions.create(
-                        model=self.MODEL,
-                        messages=messages,
-                        max_tokens=request_tokens,
-                        temperature=temperature,
+                    model = self._load_model()
+                    if self.client is not None:
+                        response = model.chat.completions.create(
+                            model="local",
+                            messages=messages,
+                            max_tokens=request_tokens,
+                            temperature=temperature,
+                        )
+                    else:
+                        response = model.create_chat_completion(
+                            messages=messages,
+                            max_tokens=request_tokens,
+                            temperature=temperature,
+                        )
+                    choice = (
+                        response["choices"][0]
+                        if isinstance(response, dict)
+                        else response.choices[0]
                     )
-                    choice = response.choices[0]
-                    content = choice.message.content
+                    message = (
+                        choice.get("message", {})
+                        if isinstance(choice, dict)
+                        else choice.message
+                    )
+                    content = (
+                        message.get("content")
+                        if isinstance(message, dict)
+                        else message.content
+                    )
                     if not isinstance(content, str) or not content.strip():
                         raise _InvalidContentError(
                             f"LLM returned unusable content "
@@ -226,7 +303,11 @@ class LLMClient:
                     f"{last_error}"
                 ) from last_error
 
-            finish_reason = getattr(choice, "finish_reason", None)
+            finish_reason = (
+                choice.get("finish_reason")
+                if isinstance(choice, dict)
+                else getattr(choice, "finish_reason", None)
+            )
             if finish_reason in {"length", "max_tokens"}:
                 if (
                     length_attempt < self._MAX_LENGTH_RETRIES
@@ -241,8 +322,8 @@ class LLMClient:
                     f"({request_tokens:,} tokens). The request used about "
                     f"{self.context_size - available_tokens:,} context tokens and "
                     f"cannot grow further within the configured {self.context_size:,}-token "
-                    "context. Shorten or split this step, or increase KoboldCpp "
-                    "--contextsize and llm_context_size together."
+                    "context. Shorten or split this step, or increase "
+                    "llm_context_size if the model supports a larger context."
                 )
             return content
 
@@ -251,11 +332,14 @@ class LLMClient:
     def _available_output_tokens(self, messages: List[Dict[str, str]]) -> int:
         """Conservatively estimate remaining context space for generated text.
 
-        KoboldCpp does not expose its tokenizer through this client. Estimating
+        llama.cpp does not expose its tokenizer through this client. Estimating
         one token per three UTF-8 bytes errs on the safe side for prose and JSON,
         with an additional fixed reserve for tokenizer and chat-template overhead.
         """
-        prompt_bytes = sum(len(message.get("content", "").encode("utf-8")) for message in messages)
+        prompt_bytes = sum(
+            len(message.get("content", "").encode("utf-8"))
+            for message in messages
+        )
         message_overhead = 32 * len(messages)
         prompt_estimate = math.ceil(prompt_bytes / 3) + message_overhead
         return max(
@@ -265,23 +349,13 @@ class LLMClient:
 
     @staticmethod
     def _is_retryable(exc: BaseException) -> bool:
-        """True for network errors and 5xx API errors.
-
-        Duck-typed first (so it works with or without the ``openai``
-        package installed): any exception carrying an integer
-        ``status_code`` is an HTTP API error — retry only on 5xx.
-        Exceptions without a status code are treated as
-        connection/network errors (``openai.APIConnectionError`` carries
-        none) and are retried.
-        """
+        """Retry server/transient errors, but fail fast on local load errors."""
+        if isinstance(exc, LLMError):
+            return False
         status = getattr(exc, "status_code", None)
         if isinstance(status, int):
             return status >= 500
-        try:
-            import openai
-        except ImportError:
-            return True
-        return isinstance(exc, openai.APIConnectionError)
+        return False
 
     # ------------------------------------------------------------------
     # JSON completion with validation retries

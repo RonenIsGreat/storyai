@@ -40,7 +40,7 @@ def make_config(tmp_path, words_per_chapter=900) -> Config:
         "chapters_per_book": 3,
         "words_per_chapter": words_per_chapter,
         "pov": "third person limited",
-        "llm_url": "http://localhost:5001/v1",
+        "llm_model_path": "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
         "avoid_phrases": ["suddenly", "secretly"],
     }
     path = tmp_path / "config.yaml"
@@ -704,7 +704,7 @@ def test_update_ledger_rejects_invalid_payload(tmp_path):
 
 
 def _real_llm(content):
-    """Real LLMClient around a mock OpenAI client returning *content*."""
+    """Real LLMClient around a mock completion client returning *content*."""
     from storyai.llm import LLMClient
 
     mock_client = Mock()
@@ -712,7 +712,11 @@ def _real_llm(content):
     response.choices = [Mock()]
     response.choices[0].message.content = content
     mock_client.chat.completions.create.return_value = response
-    llm = LLMClient("http://localhost:5001/v1", client=mock_client, sleep=lambda _s: None)
+    llm = LLMClient(
+        "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
+        client=mock_client,
+        sleep=lambda _s: None,
+    )
     return llm, mock_client
 
 

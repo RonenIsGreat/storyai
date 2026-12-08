@@ -5,7 +5,7 @@ validates the values:
 
 - ``num_books`` / ``chapters_per_book`` / ``words_per_chapter`` must be
   positive integers;
-- ``llm_url`` must start with ``http://`` or ``https://``;
+- ``llm_model_path`` must name a local GGUF model;
 - missing required keys raise :class:`ConfigError`.
 
 ``avoid_phrases`` is optional (style rules the writer must avoid) and
@@ -30,7 +30,7 @@ REQUIRED_KEYS = (
     "chapters_per_book",
     "words_per_chapter",
     "pov",
-    "llm_url",
+    "llm_model_path",
 )
 
 
@@ -50,8 +50,9 @@ class Config:
     chapters_per_book: int
     words_per_chapter: int
     pov: str
-    llm_url: str
+    llm_model_path: str
     llm_context_size: int = 12288
+    llm_gpu_layers: int = -1
     avoid_phrases: Tuple[str, ...] = ()
 
     @classmethod
@@ -80,7 +81,9 @@ class Config:
         if missing:
             raise ConfigError(f"missing required config key(s): {', '.join(missing)}")
 
-        for key in ("premise", "genre", "tone", "audience", "pov", "llm_url"):
+        for key in (
+            "premise", "genre", "tone", "audience", "pov", "llm_model_path"
+        ):
             if not isinstance(raw[key], str) or not str(raw[key]).strip():
                 raise ConfigError(f"config key {key!r} must be a non-empty string")
 
@@ -103,11 +106,22 @@ class Config:
                 f"got {llm_context_size!r}"
             )
 
-        llm_url = raw["llm_url"]
-        if not (llm_url.startswith("http://") or llm_url.startswith("https://")):
+        llm_model_path = raw["llm_model_path"]
+        if not llm_model_path.lower().endswith(".gguf"):
             raise ConfigError(
-                f"config key 'llm_url' must start with http:// or https://, "
-                f"got {llm_url!r}"
+                f"config key 'llm_model_path' must point to a .gguf file, "
+                f"got {llm_model_path!r}"
+            )
+
+        llm_gpu_layers = raw.get("llm_gpu_layers", -1)
+        if (
+            not isinstance(llm_gpu_layers, int)
+            or isinstance(llm_gpu_layers, bool)
+            or llm_gpu_layers < -1
+        ):
+            raise ConfigError(
+                "config key 'llm_gpu_layers' must be -1 (all) or a non-negative "
+                f"integer, got {llm_gpu_layers!r}"
             )
 
         avoid_phrases = raw.get("avoid_phrases", [])
@@ -129,8 +143,9 @@ class Config:
             chapters_per_book=raw["chapters_per_book"],
             words_per_chapter=raw["words_per_chapter"],
             pov=raw["pov"],
-            llm_url=raw["llm_url"],
+            llm_model_path=llm_model_path,
             llm_context_size=llm_context_size,
+            llm_gpu_layers=llm_gpu_layers,
             avoid_phrases=tuple(avoid_phrases),
         )
 

@@ -7,8 +7,8 @@ run-state file, so **resume = re-scan of completed artifacts**.
 
 ## The two phases
 
-1. **Writing phase** — run with **KoboldCpp open** (it exposes an
-   OpenAI-compatible `/v1/chat/completions` endpoint at `llm_url`).
+1. **Writing phase** — StoryAI loads the configured GGUF model in-process
+   with llama.cpp and offloads its layers to the GPU.
    Flow: premise → series bible (`bible.json`) → arc plan (`arc.json`)
    → per-book outline (`outline.json`) → book title (LLM-generated,
    `book_XX/title.json`; used for the spoken announcement at book
@@ -17,8 +17,8 @@ run-state file, so **resume = re-scan of completed artifacts**.
    (`scripts/chapter_NN.script.json`) rendered from the same blocks.
    Dialogue speakers are assigned while each scene is written; no later
    speaker-inference pass is used.
-2. **Audio phase** — run with **KoboldCpp closed**, so the TTS model
-   never shares GPU memory with the LLM. Flow: TTS script → per-line audio →
+2. **Audio phase** — StoryAI releases the GGUF before loading Qwen3-TTS,
+   so the models do not share GPU memory. Flow: TTS script → per-line audio →
    per-chapter loudness-normalized MP3 via `ffmpeg` (subprocess; no
    ffmpeg-python). The narrator speaks a short announcement at book
    start (the LLM-generated book title, and "Book N." for books after
@@ -90,8 +90,9 @@ Edit `storyai/config.yaml`:
 | `chapters_per_book`| Chapters per book (positive int)           |
 | `words_per_chapter`| Target words per chapter (positive int)    |
 | `pov`              | Point of view                              |
-| `llm_url`          | Local LLM endpoint, `http(s)://...`        |
-| `llm_context_size` | KoboldCpp context window (`--contextsize`) | `12288` |
+| `llm_model_path`   | Local GGUF model file                      |
+| `llm_context_size` | Model context window                       | `12288` |
+| `llm_gpu_layers`   | GPU layers (`-1` = all; `0` = CPU)         |
 | `avoid_phrases`    | *(optional)* style rules the writer avoids |
 
 ## Setup
@@ -151,7 +152,7 @@ Subcommands:
   - `--book N` — book number (default: 1).
   - `--chapter N` — chapter number (default: 1).
 - `status` — show step status (done/pending per pipeline step).
-- `audio` — run only the audio phase (no LLM calls; KoboldCpp may be closed).
+- `audio` — run only the audio phase (no LLM calls).
   - `--export {m4b,mp3}` — legacy, no effect (the combined audiobook
     file was removed; the per-chapter MP3s in `final/<title>/` are the
     final product).
@@ -165,20 +166,15 @@ with a non-zero status (1); on success it exits 0.
 
 ## Milestone 1 smoke test
 
-Manual check that one real prompt round-trips against a live KoboldCpp:
+Manual check that the configured GGUF loads and answers a prompt:
 
-1. Start KoboldCpp with your model so it serves the OpenAI-compatible
-   endpoint on port 5001 (e.g. `koboldcpp.exe -m model.gguf --port 5001`).
-2. Make sure `storyai/config.yaml` has `llm_url: http://localhost:5001/v1`
-   (the `/v1` root; the client appends `/chat/completions` itself).
-3. Send one prompt and get text back:
+1. Set `llm_model_path` to the GGUF, `llm_context_size` to the requested
+   context, and `llm_gpu_layers: -1` to offload all model layers.
+2. Run the ping command:
 
    ```
-   .venv\Scripts\python.exe -c "from storyai.llm import LLMClient; print(LLMClient('http://localhost:5001/v1').complete('Say hello'))"
+   .venv\Scripts\python.exe -m storyai.main --config storyai/config.yaml ping
    ```
-
-   (The same round-trip is available as a CLI subcommand:
-   `python -m storyai.main --config storyai/config.yaml ping`.)
 
 Success = the model's reply text is printed. If retries become a problem
 for JSON-producing calls, grammar-constrained decoding is the documented

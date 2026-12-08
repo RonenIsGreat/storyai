@@ -1,7 +1,7 @@
 """StoryAI: two-phase local LLM series writer + audiobook pipeline.
 
 Phase 1 (writing): premise -> series bible -> arc -> per-book outlines ->
-Markdown chapters, driven by a local LLM (KoboldCpp, OpenAI-compatible).
+Markdown chapters, driven by an in-process llama.cpp GGUF model.
 
 Phase 2 (audio): chapters -> speaker-tagged TTS scripts -> per-line audio
 -> assembled audiobooks (ffmpeg).

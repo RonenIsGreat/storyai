@@ -1,10 +1,4 @@
-"""Unit tests for storyai.llm (LLMClient with mocked OpenAI client).
-
-The ``openai`` package is intentionally NOT installed in the test
-environment: every test injects a mock client via ``LLMClient(client=...)``
-and backoff sleeps are replaced with a recorder so nothing actually
-sleeps.
-"""
+"""Unit tests for the in-process LLMClient and JSON validation."""
 
 import json
 import sys
@@ -61,22 +55,6 @@ def test_complete_returns_content_text():
         {"role": "system", "content": "You are terse."},
         {"role": "user", "content": "Say hello"},
     ]
-
-
-def test_complete_retries_on_network_error_then_succeeds():
-    client, mock_client, sleeps = make_client()
-    fake_openai = _fake_openai_module()
-    mock_client.chat.completions.create.side_effect = [
-        fake_openai.APIConnectionError("connection refused"),
-        response_with("ok"),
-    ]
-
-    with patch.dict(sys.modules, {"openai": fake_openai}):
-        result = client.complete("ping")
-    assert result == "ok"
-    assert mock_client.chat.completions.create.call_count == 2
-    # Exponential backoff: one sleep between the two attempts.
-    assert sleeps == [1.0]
 
 
 def test_complete_retries_on_5xx_then_succeeds():
@@ -346,61 +324,82 @@ def test_complete_json_raises_llm_error_not_attributeerror_on_persistent_null():
     assert "expected a string response" in str(excinfo.value)
 
 
-# --- T-VF-011 tests ---
-def _fake_openai_module():
-    """Build a fake ``openai`` module exposing only APIConnectionError."""
-    fake = types.ModuleType("openai")
+# --- In-process llama.cpp runtime tests ---
+def test_model_load_is_lazy_and_uses_configured_cuda_settings(tmp_path, monkeypatch):
+    model_path = tmp_path / "model.gguf"
+    model_path.write_bytes(b"test model")
+    fake_module = types.ModuleType("llama_cpp")
+    fake_module.llama_supports_gpu_offload = Mock(return_value=True)
+    native_model = Mock()
+    native_model.create_chat_completion.return_value = {
+        "choices": [
+            {"message": {"content": "loaded"}, "finish_reason": "stop"}
+        ]
+    }
+    fake_module.Llama = Mock(return_value=native_model)
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = Mock()
+    fake_torch.cuda.is_available.return_value = True
+    monkeypatch.setitem(sys.modules, "llama_cpp", fake_module)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
 
-    class APIConnectionError(Exception):
-        pass
-
-    fake.APIConnectionError = APIConnectionError
-    return fake
-
-
-def test_is_retryable_openai_missing_returns_true():
-    # Hermetic: a sys.modules entry of None makes the lazy
-    # ``import openai`` raise ImportError, so the ImportError -> True
-    # path is pinned whether or not openai is actually installed.
-    exc = Exception("connection refused")
-    with patch.dict(sys.modules, {"openai": None}):
-        assert LLMClient._is_retryable(exc) is True
-
-
-def test_is_retryable_api_connection_error_with_fake_module():
-    fake_module = _fake_openai_module()
-    with patch.dict(sys.modules, {"openai": fake_module}):
-        assert LLMClient._is_retryable(fake_module.APIConnectionError("x")) is True
-        assert LLMClient._is_retryable(RuntimeError("x")) is False
-
-
-def test_is_retryable_other_exception_with_fake_module():
-    fake_module = _fake_openai_module()
-    with patch.dict(sys.modules, {"openai": fake_module}):
-        assert LLMClient._is_retryable(RuntimeError("x")) is False
+    client = LLMClient(model_path, context_size=12288, gpu_layers=-1)
+    assert client._model is None
+    assert client.complete("ping") == "loaded"
+    fake_module.Llama.assert_called_once_with(
+        model_path=str(model_path),
+        n_ctx=12288,
+        n_gpu_layers=-1,
+        verbose=False,
+    )
 
 
-# --- T5 tests ---
-def test_init_constructs_openai_client_when_none_injected(monkeypatch):
-    """No client injected -> the lazy ``import openai`` branch runs and
-    constructs ``openai.OpenAI(base_url=...)`` with the trailing slash
-    stripped from the URL."""
-    fake_module = types.ModuleType("openai")
-    calls = []
-    created = []
+def test_model_load_refuses_cpu_only_backend(tmp_path, monkeypatch):
+    model_path = tmp_path / "model.gguf"
+    model_path.write_bytes(b"test model")
+    fake_module = types.ModuleType("llama_cpp")
+    fake_module.llama_supports_gpu_offload = Mock(return_value=False)
+    fake_module.Llama = Mock()
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = Mock()
+    fake_torch.cuda.is_available.return_value = True
+    monkeypatch.setitem(sys.modules, "llama_cpp", fake_module)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
 
-    class OpenAI:
-        def __init__(self, **kwargs):
-            calls.append(kwargs)
-            created.append(self)
+    client = LLMClient(model_path, gpu_layers=-1)
+    with pytest.raises(LLMError, match="without GPU offload support"):
+        client.complete("ping")
+    fake_module.Llama.assert_not_called()
 
-    fake_module.OpenAI = OpenAI
-    monkeypatch.setitem(sys.modules, "openai", fake_module)
 
-    client = LLMClient("http://localhost:5001/v1/")
+def test_model_load_refuses_when_torch_cannot_access_cuda(tmp_path, monkeypatch):
+    model_path = tmp_path / "model.gguf"
+    model_path.write_bytes(b"test model")
+    fake_module = types.ModuleType("llama_cpp")
+    fake_module.llama_supports_gpu_offload = Mock(return_value=True)
+    fake_module.Llama = Mock()
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = Mock()
+    fake_torch.cuda.is_available.return_value = False
+    monkeypatch.setitem(sys.modules, "llama_cpp", fake_module)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
 
-    # openai.OpenAI was called exactly once, with the stripped base_url.
-    assert len(calls) == 1
-    assert calls[0] == {"base_url": "http://localhost:5001/v1"}
-    # The constructed instance is stored as the client.
-    assert client.client is created[0]
+    client = LLMClient(model_path, gpu_layers=-1)
+    with pytest.raises(LLMError, match="CUDA is unavailable to PyTorch"):
+        client.complete("ping")
+    fake_module.Llama.assert_not_called()
+
+
+def test_close_releases_native_model():
+    client, _, _ = make_client()
+    native_model = Mock()
+    client._model = native_model
+
+    client.close()
+
+    native_model.close.assert_called_once_with()
+    assert client._model is None
+
+
+def test_native_errors_are_not_retried():
+    assert LLMClient._is_retryable(RuntimeError("model load failed")) is False

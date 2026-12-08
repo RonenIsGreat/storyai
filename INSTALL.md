@@ -10,10 +10,9 @@ a full series.
 | ------------------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Python 3.11**                | Interpreter + venv       | Recommended runtime for the Qwen3-TTS and PyTorch dependency stack. |
 | **ffmpeg** (on `PATH`)         | Per-chapter MP3 encode (loudness normalization) | Used via subprocess only — no `ffmpeg-python` package. Check with `ffmpeg -version`.                                                                                                                                     |
-| **A local LLM server**         | Writing phase            | Any OpenAI-compatible endpoint; the reference setup is **KoboldCpp** serving `/v1/chat/completions` on port 5001.                                                                                                        |
-| **A GGUF model** for KoboldCpp | The actual writer        | Your choice; a mid-size instruct-style model works well for structured JSON output.                                                                                                                                      |
+| **A GGUF model**               | The actual writer        | Set `llm_model_path`; this setup uses `C:/AI/Models/gemma-4-12B-it-Q6_K.gguf`. |
 
-PyYAML, rich, openai, and Qwen3-TTS are installed by pip.
+PyYAML, rich, llama-cpp-python, and Qwen3-TTS are installed by pip.
 
 ## 1. Create the venv and install
 
@@ -27,6 +26,15 @@ pip install -r requirements.txt
 python -m pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128
 ```
 
+The requirements file selects the llama.cpp CUDA 12.5 wheel for the local
+GGUF runtime. Confirm that GPU support is present:
+
+```powershell
+python -c "import torch; import llama_cpp; print('CUDA:', torch.cuda.is_available(), '| llama.cpp GPU offload:', llama_cpp.llama_supports_gpu_offload())"
+```
+
+It should print `GPU offload: True`.
+
 Check GPU access before running audio synthesis:
 
 ```powershell
@@ -39,8 +47,9 @@ CPU. The CUDA-enabled wheel includes its CUDA runtime; keep your NVIDIA
 driver current. See [PyTorch's install selector](https://pytorch.org/get-started/locally/)
 for the current supported CUDA wheel options.
 
-`requirements.txt` is the dependency floor (`openai`, `PyYAML`, `rich`,
-`qwen-tts`). For a reproducible hash-pinned install you can use the
+`requirements.txt` is the dependency floor (`llama-cpp-python`, `PyYAML`,
+`rich`, `qwen-tts`) and selects a CUDA wheel for llama.cpp. For a reproducible
+hash-pinned install you can use the
 lockfile — **note: `requirements.lock.txt` does not exist yet**; once it
 exists, install with:
 
@@ -71,27 +80,19 @@ Edit `storyai/config.yaml`:
 | `chapters_per_book` | Chapters per book (positive int)           | `24`                                |
 | `words_per_chapter` | Target words per chapter (positive int)    | `3000`                              |
 | `pov`               | Point of view                              | `third person limited`              |
-| `llm_url`           | Local LLM endpoint, `http(s)://...`        | `http://localhost:5001/v1`          |
-| `llm_context_size`  | Match KoboldCpp `--contextsize`            | `12288`                              |
+| `llm_model_path`    | Local GGUF model file                      | `C:/AI/Models/gemma-4-12B-it-Q6_K.gguf` |
+| `llm_context_size`  | Model context window                       | `12288`                              |
+| `llm_gpu_layers`    | GPU layers (`-1` = all; `0` = CPU)         | `-1`                                 |
 | `avoid_phrases`     | *(optional)* style rules the writer avoids | list of strings                     |
-
-`llm_url` is the `/v1` root — the client appends `/chat/completions`
-itself.
 
 **Small test config:** `storyai/config.small.yaml` is a ready-made
 smoke-run config (1 book × 2 chapters × ~400 words ≈ a dozen LLM calls).
 Use it with `--config storyai/config.small.yaml`; leave your real
 `config.yaml` untouched.
 
-## 3. Start the LLM server
+## 3. Check the local model
 
-Example with KoboldCpp (writing phase — keep it **open** during writing):
-
-```powershell
-koboldcpp.exe -m path\to\model.gguf --port 5001
-```
-
-Smoke-test the endpoint (prints the model's reply; no artifacts written):
+Smoke-test the configured GGUF (prints the model's reply; no artifacts written):
 
 ```powershell
 .venv\Scripts\python -m storyai.main --config storyai/config.yaml ping
@@ -109,7 +110,7 @@ All commands are run from the repository root (artifacts go to
 | Command | What it does |
 |---|---|
 | `run [--export {m4b,mp3}]` | Full pipeline: writing + audio. Automatically opens the live localhost progress dashboard. `--export` is legacy, no effect (the combined audiobook file was removed; the per-chapter MP3s in `final/<title>/` are the final product). |
-| `audio [--export {m4b,mp3}]` | Audio phase only — **zero LLM calls**; KoboldCpp may be closed. Automatically opens the live localhost progress dashboard. `--export` is legacy, no effect (see above). |
+| `audio [--export {m4b,mp3}]` | Audio phase only — **zero LLM calls**. Automatically opens the live localhost progress dashboard. `--export` is legacy, no effect (see above). |
 | `status` | Done/pending per pipeline step. |
 | `ping` | Trivial LLM round-trip. |
 | `write --beats beats.yaml [--book N] [--chapter N]` | Write one chapter from a hand-written beats file (tuning mode). The beats file is a YAML **list of non-empty strings**, one per beat. |
@@ -142,10 +143,10 @@ batch file uses `.venv\Scripts\python.exe` and `storyai/config.yaml`.
 
 ### Phase notes
 
-- **Writing phase** needs the LLM server up.
-- **Audio phase** needs no LLM (close KoboldCpp so the TTS model never
-  shares GPU memory with it), but needs `qwen-tts`, CUDA-enabled PyTorch
-  for GPU synthesis, and `ffmpeg` on `PATH`.
+- **Writing phase** loads the configured GGUF model in-process.
+- **Audio phase** needs no LLM; StoryAI releases the GGUF before loading
+  Qwen3-TTS, so the models do not share GPU memory. It needs `qwen-tts`,
+  CUDA-enabled PyTorch for GPU synthesis, and `ffmpeg` on `PATH`.
 - **Resume is automatic:** every step writes its artifact atomically and
   records completion in `output/state.json`; a rerun re-scans and resumes
   at the first incomplete step. A completed rerun makes zero LLM calls
@@ -194,8 +195,8 @@ after finalization does not redo the book.
 
 | Symptom                                                                  | Cause / fix                                                                                                                          |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `error: ... connection refused ...` / ping times out                     | LLM server not running or wrong port. Start KoboldCpp, check `llm_url` (should end in `/v1`).                                        |
-| `ModuleNotFoundError: No module named 'openai'`                          | The venv is missing `openai` — `pip install -r requirements.txt` inside it.                                                          |
+| `llama-cpp-python was installed without GPU offload support` | Install the CUDA-enabled wheel using the command in section 1. |
+| `GGUF model file not found` | Check `llm_model_path` in `storyai/config.yaml`. |
 | `ffmpeg` not found during assembly                                       | Install ffmpeg and make sure it is on `PATH` (`ffmpeg -version`).                                                                    |
 | `error: qwen-tts is not installed; install it with: pip install qwen-tts` | Audio phase without Qwen3-TTS. Install it with `pip install qwen-tts`. |
 | `error: prior book ledger is corrupt: ...` (or similar "corrupt" errors) | An artifact on disk failed validation. Inspect or delete the named file **and** its `state.json` entry, then re-run.                 |

@@ -2,8 +2,8 @@
 
 Most tests mock the LLM at the ``complete_json`` level (a ``Mock`` with the
 payload pre-configured) to check artifact persistence, resume and prompt
-content. The retry tests use a REAL ``LLMClient`` around a mocked OpenAI
-client (the ``test_llm.py`` pattern) so the planner's REAL validators run
+content. The retry tests use a REAL ``LLMClient`` around a mocked backend
+(the ``test_llm.py`` pattern) so the planner's REAL validators run
 against bad-then-good payloads and the real retry loop is exercised.
 """
 
@@ -35,7 +35,7 @@ def make_config(tmp_path) -> Config:
         "chapters_per_book": 2,
         "words_per_chapter": 3000,
         "pov": "third person limited",
-        "llm_url": "http://localhost:5001/v1",
+        "llm_model_path": "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
     }
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -52,7 +52,7 @@ def make_planner(tmp_path, llm=None):
 
 
 def make_real_llm(sleeps=None):
-    """Real LLMClient around a fresh mock OpenAI client.
+    """Real LLMClient around a fresh mock completion client.
 
     Returns ``(llm, mock_client, sleeps)``; the validator and retry loop
     inside ``complete_json`` are the real ones.
@@ -61,7 +61,7 @@ def make_real_llm(sleeps=None):
         sleeps = []
     mock_client = Mock()
     llm = LLMClient(
-        "http://localhost:5001/v1",
+        "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
         client=mock_client,
         sleep=sleeps.append,
     )

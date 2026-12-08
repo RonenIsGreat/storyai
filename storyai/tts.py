@@ -6,6 +6,7 @@ import hashlib
 import json
 import io
 import logging
+import gc
 import wave
 import warnings
 from array import array
@@ -250,6 +251,20 @@ class Qwen3TtsEngine(TtsEngine):
 
     def set_progress_reporter(self, reporter: Any) -> None:
         self._progress_reporter = reporter
+
+    def close(self) -> None:
+        """Release both Qwen models and free their GPU memory."""
+        if self._model is None and self._voice_model is None:
+            return
+        self._model = None
+        self._voice_model = None
+        gc.collect()
+        try:
+            import torch
+        except ImportError:
+            return
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     def _load_models(self) -> None:
         """Load the Qwen3-TTS models once (lazy imports; CUDA when available).

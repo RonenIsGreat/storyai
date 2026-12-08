@@ -28,7 +28,7 @@ def make_config(tmp_path: Path) -> Config:
         chapters_per_book=2,
         words_per_chapter=200,
         pov="first person",
-        llm_url="http://localhost:5001/v1",
+        llm_model_path="C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
     )
 
 
@@ -348,7 +348,7 @@ def test_interrupted_run_resumes_without_redoing_book_one(env):
     assert llm_call_count(env["llm"]) == 12
     assert env["engine"].synthesize_chapter.call_count == 2
 
-    prompts = [c.args[0] for c in env["llm"].mock_calls]
+    prompts = [c.args[0] for c in env["llm"].mock_calls if c.args]
     assert not any("book 1" in p for p in prompts), "book 1 was redone"
     assert any("book 2" in p for p in prompts), "book 2 was not regenerated"
     for rel in [
@@ -485,7 +485,11 @@ def test_main_ping_subcommand_returns_0(tmp_path, monkeypatch):
     finally:
         os.chdir(old_cwd)
     assert rc == 0
-    llm_factory.assert_called_once_with(config.llm_url, context_size=config.llm_context_size)
+    llm_factory.assert_called_once_with(
+        config.llm_model_path,
+        context_size=config.llm_context_size,
+        gpu_layers=config.llm_gpu_layers,
+    )
     fake_client.complete.assert_called_once_with("Say hello")
 
 
@@ -521,7 +525,11 @@ def test_main_write_subcommand_returns_0(tmp_path, monkeypatch):
     finally:
         os.chdir(old_cwd)
     assert rc == 0
-    llm_factory.assert_called_once_with(config.llm_url, context_size=config.llm_context_size)
+    llm_factory.assert_called_once_with(
+        config.llm_model_path,
+        context_size=config.llm_context_size,
+        gpu_layers=config.llm_gpu_layers,
+    )
     write_beats.assert_called_once()
     args, kwargs = write_beats.call_args
     # main() reloads the config from disk, so compare by value, not identity.
@@ -577,7 +585,11 @@ def test_main_run_subcommand_returns_0(tmp_path, monkeypatch):
     finally:
         os.chdir(old_cwd)
     assert rc == 0
-    llm_factory.assert_called_once_with(config.llm_url, context_size=config.llm_context_size)
+    llm_factory.assert_called_once_with(
+        config.llm_model_path,
+        context_size=config.llm_context_size,
+        gpu_layers=config.llm_gpu_layers,
+    )
     engine_factory.assert_called_once_with(config)
     run_pipeline.assert_called_once()
     args, kwargs = run_pipeline.call_args

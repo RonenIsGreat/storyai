@@ -18,11 +18,11 @@ book-level ``ledger.json`` and marks the book-level ledger step done.
 On a fully completed rerun the writing phase makes zero LLM calls and
 the audio phase zero synthesis calls.
 
-The audio phase needs no LLM at all (it runs with KoboldCpp closed):
+The audio phase needs no LLM at all (the in-process GGUF is unloaded):
 voice casting is deterministic and synthesis is pure TTS.
 
 The TTS model is loaded lazily by Qwen3-TTS during audio synthesis, so the
-writing CLI works without ``qwen-tts``/``openai`` installed.
+writing CLI works without ``qwen-tts`` installed.
 """
 
 from __future__ import annotations
@@ -61,6 +61,13 @@ def _read_json(path: Path) -> Any:
 
 def _read_text_if_exists(path: Path) -> Optional[str]:
     return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
+def _release_model(runtime: Any) -> None:
+    """Release a model runtime when it offers explicit cleanup."""
+    close = getattr(runtime, "close", None)
+    if callable(close):
+        close()
 
 
 def run_pipeline(
@@ -170,15 +177,19 @@ def run_pipeline(
                 book, chapter, final=(chapter == config.chapters_per_book)
             )
 
-        _audio_phase(
-            config,
-            state,
-            engine,
-            reporter=reporter,
-            run=run,
-            export=export,
-            book=book,
-        )
+        _release_model(llm)
+        try:
+            _audio_phase(
+                config,
+                state,
+                engine,
+                reporter=reporter,
+                run=run,
+                export=export,
+                book=book,
+            )
+        finally:
+            _release_model(engine)
         reporter.set_step("finalize")
         finalize_book(state, book, book_title, final_root=Path("final"))
 
@@ -196,7 +207,7 @@ def _audio_phase(
 ) -> None:
     """Audio phase: cast voices, synthesize, encode per-chapter MP3s.
 
-    Makes ZERO LLM calls — safe to run with KoboldCpp closed. With
+    Makes ZERO LLM calls — safe to run without the writing model loaded. With
     ``book`` given, only that book is processed; without it, every book
     is processed (legacy ``audio`` subcommand). ``export`` is a legacy
     argument kept for compatibility: it has no effect (the combined
@@ -327,10 +338,17 @@ def show_status(state: RunState) -> None:
 
 def ping(config: Config) -> str:
     """Send a trivial prompt to the LLM and print the reply."""
-    llm = LLMClient(config.llm_url, context_size=config.llm_context_size)
-    reply = llm.complete("Say hello")
-    print(reply)
-    return reply
+    llm = LLMClient(
+        config.llm_model_path,
+        context_size=config.llm_context_size,
+        gpu_layers=config.llm_gpu_layers,
+    )
+    try:
+        reply = llm.complete("Say hello")
+        print(reply)
+        return reply
+    finally:
+        _release_model(llm)
 
 
 def _open_dashboard(url: str) -> None:
@@ -388,8 +406,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
 
         if args.command == "write":
-            llm = LLMClient(config.llm_url, context_size=config.llm_context_size)
-            write_beats(config, state, llm, args.beats, args.book, args.chapter)
+            llm = LLMClient(
+                config.llm_model_path,
+                context_size=config.llm_context_size,
+                gpu_layers=config.llm_gpu_layers,
+            )
+            try:
+                write_beats(config, state, llm, args.beats, args.book, args.chapter)
+            finally:
+                _release_model(llm)
             return 0
 
         engine = create_engine(config)
@@ -413,11 +438,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                 reporter.close()
                 raise
             finally:
+                _release_model(engine)
                 dashboard.stop()
             return 0
 
         # run
-        llm = LLMClient(config.llm_url, context_size=config.llm_context_size)
+        llm = LLMClient(
+            config.llm_model_path,
+            context_size=config.llm_context_size,
+            gpu_layers=config.llm_gpu_layers,
+        )
         dashboard = ProgressDashboard()
         dashboard_url = dashboard.start()
         reporter = ProgressReporter(
@@ -437,6 +467,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 reporter.close()
             raise
         finally:
+            _release_model(llm)
+            _release_model(engine)
             dashboard.stop()
         return 0
     except Exception as exc:  # noqa: BLE001 — CLI boundary

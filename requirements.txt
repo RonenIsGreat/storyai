@@ -1,4 +1,6 @@
 # StoryAI dependencies (Python 3.11).
+# The llama.cpp index supplies the CUDA-enabled Windows wheels used by this
+# GPU-first setup; see INSTALL.md before changing the CUDA wheel channel.
 #
 # Qwen3-TTS uses the `qwen-tts` package.
 # ffmpeg is used via subprocess (ffmpeg-python is NOT required); make sure
@@ -13,7 +15,9 @@
 # NOTE: Regenerate the lock when all Qwen3-TTS dependencies resolve in the
 # target Python environment, then run scripts/check_lockfile.py.
 # Re-run scripts/check_lockfile.py after regenerating.
-openai>=1.30
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu125
+--only-binary=llama-cpp-python
+llama-cpp-python>=0.3.25
 PyYAML>=6.0
 rich>=13.0
 qwen-tts>=0.1.1

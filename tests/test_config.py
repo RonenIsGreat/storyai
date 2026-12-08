@@ -16,7 +16,7 @@ VALID = {
     "chapters_per_book": 24,
     "words_per_chapter": 3000,
     "pov": "third person limited",
-    "llm_url": "http://localhost:5001/v1",
+    "llm_model_path": "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
 }
 
 
@@ -39,8 +39,9 @@ def test_valid_config_loads_and_round_trips(tmp_path):
     assert cfg.chapters_per_book == 24
     assert cfg.words_per_chapter == 3000
     assert cfg.pov == VALID["pov"]
-    assert cfg.llm_url == VALID["llm_url"]
+    assert cfg.llm_model_path == VALID["llm_model_path"]
     assert cfg.llm_context_size == 12288
+    assert cfg.llm_gpu_layers == -1
     assert cfg.avoid_phrases == ("suddenly",)
     assert cfg.total_chapters == 72
 
@@ -62,6 +63,11 @@ def test_llm_context_size_can_be_configured(tmp_path):
     assert cfg.llm_context_size == 16384
 
 
+def test_llm_gpu_layers_can_be_configured(tmp_path):
+    cfg = Config.load(write_config(tmp_path, dict(VALID, llm_gpu_layers=24)))
+    assert cfg.llm_gpu_layers == 24
+
+
 @pytest.mark.parametrize("value", [0, 1023, "12288", True])
 def test_invalid_llm_context_size_rejected(tmp_path, value):
     with pytest.raises(ConfigError, match="llm_context_size"):
@@ -76,8 +82,8 @@ def test_removed_tts_engine_setting_rejected(tmp_path):
 
 def test_missing_required_key_rejected(tmp_path):
     data = copy.deepcopy(VALID)
-    del data["llm_url"]
-    with pytest.raises(ConfigError, match="llm_url"):
+    del data["llm_model_path"]
+    with pytest.raises(ConfigError, match="llm_model_path"):
         Config.load(write_config(tmp_path, data))
 
 
@@ -89,10 +95,17 @@ def test_non_positive_counts_rejected(tmp_path, key, value):
         Config.load(write_config(tmp_path, data))
 
 
-@pytest.mark.parametrize("url", ["localhost:5001/v1", "ftp://localhost:5001/v1", ""])
-def test_bad_llm_url_rejected(tmp_path, url):
-    data = dict(VALID, llm_url=url)
-    with pytest.raises(ConfigError, match="llm_url"):
+@pytest.mark.parametrize("model_path", ["model.bin", "", "not-a-gguf"])
+def test_bad_llm_model_path_rejected(tmp_path, model_path):
+    data = dict(VALID, llm_model_path=model_path)
+    with pytest.raises(ConfigError, match="llm_model_path"):
+        Config.load(write_config(tmp_path, data))
+
+
+@pytest.mark.parametrize("value", [-2, "all", 2.5, True])
+def test_bad_llm_gpu_layers_rejected(tmp_path, value):
+    data = dict(VALID, llm_gpu_layers=value)
+    with pytest.raises(ConfigError, match="llm_gpu_layers"):
         Config.load(write_config(tmp_path, data))
 
 

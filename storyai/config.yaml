@@ -1,10 +1,9 @@
 # BookForge configuration — example values, edit to taste.
 #
-# Phase 1 (writing) uses `llm_url` (a local OpenAI-compatible endpoint,
-# e.g. KoboldCpp). Phase 2 (audio) uses Qwen3-TTS.
+# Phase 1 loads a local GGUF model with llama.cpp. Phase 2 uses Qwen3-TTS.
 #
 # All required keys: premise, genre, tone, audience, num_books,
-# chapters_per_book, words_per_chapter, pov, llm_url.
+# chapters_per_book, words_per_chapter, pov, llm_model_path.
 # `avoid_phrases` is optional (style rules the writer must avoid).
 #
 # Per-book finalization: after each book is voiced, its chapter MP3s
@@ -57,9 +56,9 @@ pov: >-
   narration within what Daniel sees, hears, thinks, remembers, or can
   reasonably infer. Never switch to another character's private thoughts or
   to events Daniel cannot perceive.
-llm_url: "http://localhost:5002/v1"
-# Keep this equal to KoboldCpp's --contextsize setting.
+llm_model_path: "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf"
 llm_context_size: 12288
+llm_gpu_layers: -1
 avoid_phrases:
   - "suddenly"
   - "all of a sudden"

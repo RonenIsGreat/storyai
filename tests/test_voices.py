@@ -20,7 +20,7 @@ def make_config(tmp_path) -> Config:
         "chapters_per_book": 3,
         "words_per_chapter": 900,
         "pov": "third person limited",
-        "llm_url": "http://localhost:5001/v1",
+        "llm_model_path": "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
     }
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
