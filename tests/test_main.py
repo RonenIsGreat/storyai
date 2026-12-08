@@ -70,6 +70,8 @@ LEDGER = {
     "items": ["a lantern"],
     "relationships": ["Mara trusts Oss"],
 }
+EMPTY_LEDGER = {key: [] for key in LEDGER}
+LEDGER_DELTA = {"add": LEDGER, "remove": EMPTY_LEDGER}
 # Spoken book titles as the planner's ("plan", book, 0, "title") step would
 # produce them (book_XX/title.json with {"title": ...}).
 BOOK_TITLES = {1: "The Dying City", 2: "The Gate"}
@@ -99,7 +101,7 @@ def complete_json_side_effect(prompt, *args, **kwargs):
     if "chapter outline for book 1" in prompt or "chapter outline for book 2" in prompt:
         return OUTLINE
     if "Update the continuity ledger" in prompt:
-        return LEDGER
+        return LEDGER_DELTA
     raise AssertionError(f"unexpected complete_json prompt: {prompt[:80]!r}")
 
 
@@ -436,7 +438,7 @@ def test_ping_returns_reply(tmp_path, monkeypatch):
     config = make_config(tmp_path)
     fake_client = MagicMock()
     fake_client.complete.return_value = "hello"
-    monkeypatch.setattr(main, "LLMClient", lambda url: fake_client)
+    monkeypatch.setattr(main, "LLMClient", lambda url, **kwargs: fake_client)
     reply = main.ping(config)
     assert reply == "hello"
     fake_client.complete.assert_called_once_with("Say hello")
@@ -483,7 +485,7 @@ def test_main_ping_subcommand_returns_0(tmp_path, monkeypatch):
     finally:
         os.chdir(old_cwd)
     assert rc == 0
-    llm_factory.assert_called_once_with(config.llm_url)
+    llm_factory.assert_called_once_with(config.llm_url, context_size=config.llm_context_size)
     fake_client.complete.assert_called_once_with("Say hello")
 
 
@@ -519,7 +521,7 @@ def test_main_write_subcommand_returns_0(tmp_path, monkeypatch):
     finally:
         os.chdir(old_cwd)
     assert rc == 0
-    llm_factory.assert_called_once_with(config.llm_url)
+    llm_factory.assert_called_once_with(config.llm_url, context_size=config.llm_context_size)
     write_beats.assert_called_once()
     args, kwargs = write_beats.call_args
     # main() reloads the config from disk, so compare by value, not identity.
@@ -575,7 +577,7 @@ def test_main_run_subcommand_returns_0(tmp_path, monkeypatch):
     finally:
         os.chdir(old_cwd)
     assert rc == 0
-    llm_factory.assert_called_once_with(config.llm_url)
+    llm_factory.assert_called_once_with(config.llm_url, context_size=config.llm_context_size)
     engine_factory.assert_called_once_with(config)
     run_pipeline.assert_called_once()
     args, kwargs = run_pipeline.call_args

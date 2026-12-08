@@ -741,10 +741,10 @@ class Writer:
             else:
                 chapter_text = ""
 
-            previous_block = (
-                json.dumps(previous, indent=2, ensure_ascii=False)
-                if previous is not None
-                else "(none - this is the first ledger for the book)"
+            previous_block = json.dumps(
+                previous or {key: [] for key in LEDGER_KEYS},
+                indent=2,
+                ensure_ascii=False,
             )
             prompt = (
                 "Update the continuity ledger after a new chapter.\n\n"
@@ -752,13 +752,25 @@ class Writer:
                 + previous_block
                 + "\n\nNew chapter text:\n"
                 + chapter_text
-                + "\n\nProduce the UPDATED full ledger as a JSON object with "
-                "EXACTLY these keys: locations, knowledge, injuries, items, "
-                "relationships. Each key is a list; each entry is a string or "
-                "an object. Carry forward unchanged facts, add new ones, and "
-                "drop facts that are no longer true."
+                + "\n\nReturn only a compact JSON change set with exactly two "
+                "top-level keys: add and remove. Each must contain exactly "
+                "these five list keys: locations, knowledge, injuries, items, "
+                "relationships. Use this shape: "
+                '{"add":{"locations":[],"knowledge":[],"injuries":[],'
+                '"items":[],"relationships":[]},"remove":{"locations":[],'
+                '"knowledge":[],"injuries":[],"items":[],"relationships":[]}}. '
+                "Add only new or changed facts from this chapter; do not repeat "
+                "unchanged facts. To change or retire a fact, put its exact "
+                "existing entry in remove and its replacement, if any, in add. "
+                "Only remove facts that are contradicted, resolved, lost, or no "
+                "longer true. Each list entry must be a string or an object."
             )
-            ledger = self.llm.complete_json(prompt, schema_validator=_validate_ledger)
+            delta = self.llm.complete_json(
+                prompt,
+                schema_validator=_validate_ledger_delta,
+                max_tokens=2048,
+            )
+            ledger = _apply_ledger_delta(previous, delta)
             write_json(substep_path, ledger)
             self.state.mark_done("write", book, chapter, "ledger_ch")
 
@@ -844,6 +856,52 @@ def _validate_ledger(obj: Any) -> None:
                     f"{key}[{index}] must be a string or an object, "
                     f"got {type(item).__name__}"
                 )
+
+
+def _validate_ledger_delta(obj: Any) -> None:
+    """Validate a compact ledger change set returned by the LLM."""
+    if not isinstance(obj, dict) or set(obj) != {"add", "remove"}:
+        raise ValueError("expected an object with exactly 'add' and 'remove'")
+    for operation in ("add", "remove"):
+        changes = obj[operation]
+        if not isinstance(changes, dict) or set(changes) != set(LEDGER_KEYS):
+            raise ValueError(
+                f"{operation} must contain exactly these keys: "
+                + ", ".join(LEDGER_KEYS)
+            )
+        for key in LEDGER_KEYS:
+            entries = changes[key]
+            if not isinstance(entries, list):
+                raise ValueError(
+                    f"{operation}.{key} must be a list, "
+                    f"got {type(entries).__name__}"
+                )
+            for index, item in enumerate(entries):
+                if not isinstance(item, (str, dict)):
+                    raise ValueError(
+                        f"{operation}.{key}[{index}] must be a string or an "
+                        f"object, got {type(item).__name__}"
+                    )
+
+
+def _apply_ledger_delta(
+    previous: Optional[Dict[str, Any]], delta: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Apply validated add/remove operations to a full ledger deterministically."""
+    _validate_ledger_delta(delta)
+    ledger = {
+        key: list(previous.get(key, [])) if previous is not None else []
+        for key in LEDGER_KEYS
+    }
+    for key in LEDGER_KEYS:
+        removals = delta["remove"][key]
+        additions = delta["add"][key]
+        ledger[key] = [entry for entry in ledger[key] if entry not in removals]
+        for entry in additions:
+            if entry not in ledger[key]:
+                ledger[key].append(entry)
+    _validate_ledger(ledger)
+    return ledger
 
 
 def _load_scene_sidecar(path: Path, chapter_path: Path) -> List[int]:

@@ -72,6 +72,7 @@ Edit `storyai/config.yaml`:
 | `words_per_chapter` | Target words per chapter (positive int)    | `3000`                              |
 | `pov`               | Point of view                              | `third person limited`              |
 | `llm_url`           | Local LLM endpoint, `http(s)://...`        | `http://localhost:5001/v1`          |
+| `llm_context_size`  | Match KoboldCpp `--contextsize`            | `12288`                              |
 | `avoid_phrases`     | *(optional)* style rules the writer avoids | list of strings                     |
 
 `llm_url` is the `/v1` root — the client appends `/chat/completions`

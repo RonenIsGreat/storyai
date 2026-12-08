@@ -91,6 +91,7 @@ Edit `storyai/config.yaml`:
 | `words_per_chapter`| Target words per chapter (positive int)    |
 | `pov`              | Point of view                              |
 | `llm_url`          | Local LLM endpoint, `http(s)://...`        |
+| `llm_context_size` | KoboldCpp context window (`--contextsize`) | `12288` |
 | `avoid_phrases`    | *(optional)* style rules the writer avoids |
 
 ## Setup

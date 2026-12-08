@@ -16,6 +16,7 @@ and tested without the package installed.
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Union
@@ -128,17 +129,27 @@ class LLMClient:
 
     #: Model name sent to the endpoint; KoboldCpp serves whatever is loaded.
     MODEL = "local"
+    _CONTEXT_SAFETY_TOKENS = 512
+    _MAX_LENGTH_RETRIES = 2
 
     def __init__(
         self,
         llm_url: str,
         *,
         client: Optional[Any] = None,
+        context_size: int = 12288,
         max_retries: int = 3,
         backoff_base: float = 1.0,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.base_url = llm_url.rstrip("/")
+        if (
+            not isinstance(context_size, int)
+            or isinstance(context_size, bool)
+            or context_size < 1024
+        ):
+            raise ValueError("context_size must be an integer >= 1024")
+        self.context_size = context_size
         self.max_retries = max_retries
         self.backoff_base = backoff_base
         self._sleep = sleep
@@ -169,37 +180,88 @@ class LLMClient:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
 
-        last_error: Optional[BaseException] = None
-        for attempt in range(self.max_retries):
-            try:
-                response = self.client.chat.completions.create(
-                    model=self.MODEL,
-                    messages=messages,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                )
-                content = response.choices[0].message.content
-                if not isinstance(content, str) or not content.strip():
-                    # Null/empty/whitespace-only/non-str content is a
-                    # server-side failure: route it through the same
-                    # exponential-backoff retry path as 5xx responses.
-                    raise _InvalidContentError(
-                        f"LLM returned unusable content "
-                        f"({type(content).__name__}: {content!r})"
+        available_tokens = self._available_output_tokens(messages)
+        max_allowed = available_tokens
+        if max_allowed < 64:
+            raise LLMError(
+                "The prompt leaves too little room for a response in the configured "
+                f"{self.context_size:,}-token context. Shorten or split this request, "
+                "or increase KoboldCpp --contextsize and llm_context_size together."
+            )
+        request_tokens = min(max_tokens, max_allowed)
+
+        for length_attempt in range(self._MAX_LENGTH_RETRIES + 1):
+            last_error: Optional[BaseException] = None
+            choice = None
+            content = None
+            for attempt in range(self.max_retries):
+                try:
+                    response = self.client.chat.completions.create(
+                        model=self.MODEL,
+                        messages=messages,
+                        max_tokens=request_tokens,
+                        temperature=temperature,
                     )
-                return content
-            except Exception as exc:  # noqa: BLE001 - classified below
-                if self._is_retryable(exc):
-                    last_error = exc
-                    if attempt < self.max_retries - 1:
-                        self._sleep(self.backoff_base * (2 ** attempt))
-                        continue
+                    choice = response.choices[0]
+                    content = choice.message.content
+                    if not isinstance(content, str) or not content.strip():
+                        raise _InvalidContentError(
+                            f"LLM returned unusable content "
+                            f"({type(content).__name__}: {content!r})"
+                        )
                     break
-                raise LLMError(f"LLM request failed: {exc}") from exc
-        raise LLMError(
-            f"LLM request failed after {self.max_retries} attempt(s): "
-            f"{last_error}"
-        ) from last_error
+                except Exception as exc:  # noqa: BLE001 - classified below
+                    if self._is_retryable(exc):
+                        last_error = exc
+                        choice = None
+                        content = None
+                        if attempt < self.max_retries - 1:
+                            self._sleep(self.backoff_base * (2 ** attempt))
+                            continue
+                        break
+                    raise LLMError(f"LLM request failed: {exc}") from exc
+            if choice is None:
+                raise LLMError(
+                    f"LLM request failed after {self.max_retries} attempt(s): "
+                    f"{last_error}"
+                ) from last_error
+
+            finish_reason = getattr(choice, "finish_reason", None)
+            if finish_reason in {"length", "max_tokens"}:
+                if (
+                    length_attempt < self._MAX_LENGTH_RETRIES
+                    and request_tokens < max_allowed
+                ):
+                    request_tokens = min(
+                        max_allowed, max(request_tokens * 2, request_tokens + 512)
+                    )
+                    continue
+                raise LLMError(
+                    "LLM output was cut off at its token limit "
+                    f"({request_tokens:,} tokens). The request used about "
+                    f"{self.context_size - available_tokens:,} context tokens and "
+                    f"cannot grow further within the configured {self.context_size:,}-token "
+                    "context. Shorten or split this step, or increase KoboldCpp "
+                    "--contextsize and llm_context_size together."
+                )
+            return content
+
+        raise LLMError("LLM output remained truncated after automatic retries")
+
+    def _available_output_tokens(self, messages: List[Dict[str, str]]) -> int:
+        """Conservatively estimate remaining context space for generated text.
+
+        KoboldCpp does not expose its tokenizer through this client. Estimating
+        one token per three UTF-8 bytes errs on the safe side for prose and JSON,
+        with an additional fixed reserve for tokenizer and chat-template overhead.
+        """
+        prompt_bytes = sum(len(message.get("content", "").encode("utf-8")) for message in messages)
+        message_overhead = 32 * len(messages)
+        prompt_estimate = math.ceil(prompt_bytes / 3) + message_overhead
+        return max(
+            0,
+            self.context_size - prompt_estimate - self._CONTEXT_SAFETY_TOKENS,
+        )
 
     @staticmethod
     def _is_retryable(exc: BaseException) -> bool:
@@ -249,10 +311,15 @@ class LLMClient:
         )
         current_prompt = base_prompt
         last_error: Optional[str] = None
+        current_max_tokens = max_tokens
 
         for attempt in range(self.max_retries):
-            raw = self.complete(current_prompt, system=system,
-                                max_tokens=max_tokens, temperature=temperature)
+            raw = self.complete(
+                current_prompt,
+                system=system,
+                max_tokens=current_max_tokens,
+                temperature=temperature,
+            )
             try:
                 if not isinstance(raw, str):
                     # Defensive: complete() already rejects non-str
@@ -271,6 +338,13 @@ class LLMClient:
             except (json.JSONDecodeError, ValueError) as exc:
                 last_error = str(exc)
                 if attempt < self.max_retries - 1:
+                    # Invalid JSON often means the model hit its output ceiling.
+                    # Raise the next attempt's budget; complete() still clamps it
+                    # to the configured context window.
+                    current_max_tokens = min(
+                        self.context_size,
+                        max(current_max_tokens * 2, current_max_tokens + 512),
+                    )
                     current_prompt = (
                         base_prompt
                         + "\n\nYour previous response was invalid: "

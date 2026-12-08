@@ -164,6 +164,7 @@ def run_pipeline(
         # calls for the chapters already folded. The last chapter's fold
         # (final=True) writes the book-level ledger.json and marks the
         # book-level ledger step done.
+        reporter.set_step("ledger")
         for chapter in range(1, config.chapters_per_book + 1):
             writer.update_ledger(
                 book, chapter, final=(chapter == config.chapters_per_book)
@@ -326,7 +327,7 @@ def show_status(state: RunState) -> None:
 
 def ping(config: Config) -> str:
     """Send a trivial prompt to the LLM and print the reply."""
-    llm = LLMClient(config.llm_url)
+    llm = LLMClient(config.llm_url, context_size=config.llm_context_size)
     reply = llm.complete("Say hello")
     print(reply)
     return reply
@@ -387,7 +388,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
 
         if args.command == "write":
-            llm = LLMClient(config.llm_url)
+            llm = LLMClient(config.llm_url, context_size=config.llm_context_size)
             write_beats(config, state, llm, args.beats, args.book, args.chapter)
             return 0
 
@@ -416,7 +417,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
 
         # run
-        llm = LLMClient(config.llm_url)
+        llm = LLMClient(config.llm_url, context_size=config.llm_context_size)
         dashboard = ProgressDashboard()
         dashboard_url = dashboard.start()
         reporter = ProgressReporter(

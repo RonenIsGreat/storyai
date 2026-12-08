@@ -33,11 +33,12 @@ def make_client(sleeps=None):
     return client, mock_client, sleeps
 
 
-def response_with(content):
+def response_with(content, finish_reason="stop"):
     """Mock a chat completion response with the given message content."""
     response = Mock()
     response.choices = [Mock()]
     response.choices[0].message.content = content
+    response.choices[0].finish_reason = finish_reason
     return response
 
 
@@ -123,6 +124,28 @@ def test_complete_raises_llm_error_immediately_on_4xx():
     assert sleeps == []
 
 
+def test_complete_retries_with_larger_budget_when_output_was_truncated():
+    client, mock_client, _ = make_client()
+    mock_client.chat.completions.create.side_effect = [
+        response_with('{"title":', finish_reason="length"),
+        response_with('{"title": "Complete"}', finish_reason="stop"),
+    ]
+
+    assert client.complete("Write JSON", max_tokens=1024) == '{"title": "Complete"}'
+    budgets = [call.kwargs["max_tokens"] for call in mock_client.chat.completions.create.call_args_list]
+    assert budgets == [1024, 2048]
+
+
+def test_complete_caps_output_budget_to_context():
+    mock_client = Mock()
+    client = LLMClient("http://localhost:5001/v1", client=mock_client, context_size=2048)
+    mock_client.chat.completions.create.return_value = response_with("ok")
+
+    client.complete("x" * 3000, max_tokens=4096)
+
+    assert mock_client.chat.completions.create.call_args.kwargs["max_tokens"] < 2048
+
+
 # ---------------------------------------------------------------------------
 # complete_json()
 # ---------------------------------------------------------------------------
@@ -155,6 +178,8 @@ def test_complete_json_retries_after_invalid_json():
 
     assert result == {"title": "Book One"}
     assert mock_client.chat.completions.create.call_count == 2
+    budgets = [call.kwargs["max_tokens"] for call in mock_client.chat.completions.create.call_args_list]
+    assert budgets == [2048, 4096]
     # The second prompt feeds the parse error back to the model.
     second_prompt = mock_client.chat.completions.create.call_args_list[1].kwargs[
         "messages"

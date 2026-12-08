@@ -160,6 +160,19 @@ def valid_ledger():
     }
 
 
+def ledger_delta(add=None, remove=None):
+    """Build a complete add/remove change-set fixture for ledger tests."""
+    add = add or {}
+    remove = remove or {}
+    return {
+        operation: {
+            key: list(source.get(key, []))
+            for key in ("locations", "knowledge", "injuries", "items", "relationships")
+        }
+        for operation, source in (("add", add), ("remove", remove))
+    }
+
+
 def valid_outline(chapters_per_book=3):
     chapters = []
     for number in range(1, chapters_per_book + 1):
@@ -628,7 +641,10 @@ def test_update_ledger_saves_five_keys_and_chains_previous_ledger(tmp_path):
         "items": ["The iron key"],
         "relationships": [{"who": "Mara and Old Fen", "state": "mentor and ward"}],
     }
-    llm.complete_json.side_effect = [ledger1, ledger2]
+    llm.complete_json.side_effect = [
+        ledger_delta(add=ledger1),
+        ledger_delta(add=ledger2, remove=ledger1),
+    ]
     writer, state = make_writer(tmp_path, llm)
     writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
     writer.summarize_chapter(1, 1)
@@ -669,9 +685,9 @@ def test_update_ledger_saves_five_keys_and_chains_previous_ledger(tmp_path):
 
 def test_update_ledger_rejects_invalid_payload(tmp_path):
     # A ledger missing a required key must be rejected by the validator.
-    bad_ledger = valid_ledger()
-    del bad_ledger["injuries"]
-    llm, mock_client = _real_llm(json.dumps(bad_ledger))
+    bad_delta = ledger_delta()
+    del bad_delta["add"]["injuries"]
+    llm, mock_client = _real_llm(json.dumps(bad_delta))
     writer, state = make_writer(tmp_path, llm)
     chapter_path = state.step_path("write", 1, 1, "chapter")
     chapter_path.parent.mkdir(parents=True, exist_ok=True)
@@ -710,7 +726,11 @@ def test_update_ledger_marks_done_only_after_last_chapter(tmp_path):
         "items": ["The iron key"],
         "relationships": [{"who": "Mara and Old Fen", "state": "mentor and ward"}],
     }
-    llm.complete_json.side_effect = [valid_ledger(), valid_ledger(), ledger3]
+    llm.complete_json.side_effect = [
+        ledger_delta(add=valid_ledger()),
+        ledger_delta(add=valid_ledger()),
+        ledger_delta(add=ledger3, remove={"items": ["A jar of lamp oil"]}),
+    ]
     writer, state = make_writer(tmp_path, llm)
     for chapter in range(1, 4):
         writer.write_chapter(1, chapter, outline_entry(beats3()), valid_bible())
@@ -744,7 +764,11 @@ def test_update_ledger_resume_after_midfold_crash_continues_from_last_good_subst
         "items": ["The iron key"],
         "relationships": [{"who": "Mara and Old Fen", "state": "mentor and ward"}],
     }
-    llm.complete_json.side_effect = [ledger1, valid_ledger(), ledger3]
+    llm.complete_json.side_effect = [
+        ledger_delta(add=ledger1),
+        ledger_delta(add=valid_ledger()),
+        ledger_delta(add=ledger3, remove={"items": ["A jar of lamp oil"]}),
+    ]
     writer, state = make_writer(tmp_path, llm)
     for chapter in (1, 2):
         writer.write_chapter(1, chapter, outline_entry(beats3()), valid_bible())
@@ -753,7 +777,9 @@ def test_update_ledger_resume_after_midfold_crash_continues_from_last_good_subst
     writer.update_ledger(1, 2)
     # Simulate a crash before chapter 3 was folded: reset the LLM mock.
     llm.reset_mock()
-    llm.complete_json.side_effect = [ledger3]
+    llm.complete_json.side_effect = [
+        ledger_delta(add=ledger3, remove={"items": ["A jar of lamp oil"]})
+    ]
 
     # Re-folding chapter 1 is a no-op: the sub-step is done, so the artifact
     # is reloaded and no LLM call is made.
@@ -783,7 +809,7 @@ def test_update_ledger_resume_after_midfold_crash_continues_from_last_good_subst
 def test_update_ledger_corrupt_substep_ledger_raises(tmp_path):
     llm = Mock()
     llm.complete.return_value = "A one-paragraph summary."
-    llm.complete_json.return_value = valid_ledger()
+    llm.complete_json.return_value = ledger_delta(add=valid_ledger())
     writer, state = make_writer(tmp_path, llm)
     writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
     writer.summarize_chapter(1, 1)
@@ -801,7 +827,7 @@ def test_update_ledger_corrupt_substep_ledger_raises(tmp_path):
 def test_update_ledger_missing_previous_substep_raises(tmp_path):
     llm = Mock()
     llm.complete.return_value = "A one-paragraph summary."
-    llm.complete_json.return_value = valid_ledger()
+    llm.complete_json.return_value = ledger_delta(add=valid_ledger())
     writer, state = make_writer(tmp_path, llm)
     writer.write_chapter(1, 1, outline_entry(beats3()), valid_bible())
     writer.summarize_chapter(1, 1)
@@ -891,7 +917,7 @@ def test_full_mocked_book_writes_all_artifacts(tmp_path):
         for c in range(1, 4)
         for item in [scene_json(f"SCENE {c} TEXT {s}") for s in range(1, 4)] + [f"SUMMARY {c}"]
     ] + ["BOOK SUMMARY TEXT"]
-    llm.complete_json.return_value = valid_ledger()
+    llm.complete_json.return_value = ledger_delta(add=valid_ledger())
     writer, state = make_writer(tmp_path, llm)
 
     prior_summaries, ledger, book_summary_text = run_full_book(writer, state, llm)
@@ -929,7 +955,7 @@ def test_full_mocked_book_ledger_feeds_next_book_outline(tmp_path):
     llm.complete.side_effect = [
         scene_json(f"SCENE {c} TEXT {s}") for c in range(1, 4) for s in range(1, 4)
     ] + [f"SUMMARY {c}" for c in range(1, 4)] + ["BOOK SUMMARY TEXT"]
-    llm.complete_json.return_value = valid_ledger()
+    llm.complete_json.return_value = ledger_delta(add=valid_ledger())
     writer, state = make_writer(tmp_path, llm)
 
     _, ledger, book_summary_text = run_full_book(writer, state, llm)
@@ -1063,7 +1089,7 @@ def test_update_ledger_corrupt_prior_ledger_fails_loudly(tmp_path):
     """
     # -- Sub-case (a): corrupt completed sub-step --------------------------
     llm_a = Mock()
-    llm_a.complete_json.return_value = valid_ledger()
+    llm_a.complete_json.return_value = ledger_delta(add=valid_ledger())
     writer_a, state_a = make_writer(tmp_path, llm_a)
     writer_a.update_ledger(1, 1)
     substep1_a = state_a.step_path("write", 1, 1, "ledger_ch")
@@ -1085,7 +1111,7 @@ def test_update_ledger_corrupt_prior_ledger_fails_loudly(tmp_path):
 
     # -- Sub-case (b): corrupt previous chapter's sub-step (the chain) -----
     llm_b = Mock()
-    llm_b.complete_json.return_value = valid_ledger()
+    llm_b.complete_json.return_value = ledger_delta(add=valid_ledger())
     (tmp_path / "case_b").mkdir()
     writer_b, state_b = make_writer(tmp_path / "case_b", llm_b)
     writer_b.update_ledger(1, 1)

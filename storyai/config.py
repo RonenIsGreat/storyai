@@ -51,6 +51,7 @@ class Config:
     words_per_chapter: int
     pov: str
     llm_url: str
+    llm_context_size: int = 12288
     avoid_phrases: Tuple[str, ...] = ()
 
     @classmethod
@@ -91,6 +92,17 @@ class Config:
                     f"config key {key!r} must be a positive integer, got {value!r}"
                 )
 
+        llm_context_size = raw.get("llm_context_size", 12288)
+        if (
+            not isinstance(llm_context_size, int)
+            or isinstance(llm_context_size, bool)
+            or llm_context_size < 1024
+        ):
+            raise ConfigError(
+                "config key 'llm_context_size' must be an integer >= 1024, "
+                f"got {llm_context_size!r}"
+            )
+
         llm_url = raw["llm_url"]
         if not (llm_url.startswith("http://") or llm_url.startswith("https://")):
             raise ConfigError(
@@ -118,6 +130,7 @@ class Config:
             words_per_chapter=raw["words_per_chapter"],
             pov=raw["pov"],
             llm_url=raw["llm_url"],
+            llm_context_size=llm_context_size,
             avoid_phrases=tuple(avoid_phrases),
         )
 

@@ -58,6 +58,8 @@ pov: >-
   reasonably infer. Never switch to another character's private thoughts or
   to events Daniel cannot perceive.
 llm_url: "http://localhost:5002/v1"
+# Keep this equal to KoboldCpp's --contextsize setting.
+llm_context_size: 12288
 avoid_phrases:
   - "suddenly"
   - "all of a sudden"

@@ -40,6 +40,7 @@ def test_valid_config_loads_and_round_trips(tmp_path):
     assert cfg.words_per_chapter == 3000
     assert cfg.pov == VALID["pov"]
     assert cfg.llm_url == VALID["llm_url"]
+    assert cfg.llm_context_size == 12288
     assert cfg.avoid_phrases == ("suddenly",)
     assert cfg.total_chapters == 72
 
@@ -54,6 +55,17 @@ def test_valid_config_loads_and_round_trips(tmp_path):
 def test_avoid_phrases_defaults_to_empty(tmp_path):
     cfg = Config.load(write_config(tmp_path, VALID))
     assert cfg.avoid_phrases == ()
+
+
+def test_llm_context_size_can_be_configured(tmp_path):
+    cfg = Config.load(write_config(tmp_path, dict(VALID, llm_context_size=16384)))
+    assert cfg.llm_context_size == 16384
+
+
+@pytest.mark.parametrize("value", [0, 1023, "12288", True])
+def test_invalid_llm_context_size_rejected(tmp_path, value):
+    with pytest.raises(ConfigError, match="llm_context_size"):
+        Config.load(write_config(tmp_path, dict(VALID, llm_context_size=value)))
 
 
 def test_removed_tts_engine_setting_rejected(tmp_path):
