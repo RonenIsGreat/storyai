@@ -158,7 +158,7 @@ def test_qwen3_synthesize_designs_reference_clip_when_missing(tmp_path):
 
     assert len(voice_model.design_calls) == 1
     assert voice_model.design_calls[0]["instruct"].startswith("a warm young woman.")
-    assert "emotion" in voice_model.design_calls[0]["instruct"]
+    assert "stable voice identity reference" in voice_model.design_calls[0]["instruct"]
     assert clip.is_file() and clip.stat().st_size > 0
 
     # Second line for the same character reuses the cached clip: no second design.
@@ -168,7 +168,7 @@ def test_qwen3_synthesize_designs_reference_clip_when_missing(tmp_path):
     assert len(model.calls) == 2
 
 
-def test_qwen3_uses_per_emotion_reference_clip_for_each_segment(tmp_path):
+def test_qwen3_uses_one_stable_reference_across_emotions(tmp_path):
     state = make_state(tmp_path)
     model = FakeQwenModel()
     voice_model = FakeVoiceModel()
@@ -195,13 +195,12 @@ def test_qwen3_uses_per_emotion_reference_clip_for_each_segment(tmp_path):
         state=state,
     )
 
-    assert len(voice_model.design_calls) == 2
+    assert len(voice_model.design_calls) == 1
     assert len(model.calls) == 2
+    assert model.calls[0]["ref_audio"] == model.calls[1]["ref_audio"]
     assert model.calls[0]["ref_audio"].endswith("Mara.wav")
-    assert "Mara_delivery_" in model.calls[1]["ref_audio"]
     assert model.calls[0]["ref_text"] == REFERENCE_TEXT
     assert model.calls[1]["ref_text"] == REFERENCE_TEXT
-    assert "vocal delivery: angry" in voice_model.design_calls[1]["instruct"]
 
 
 def test_qwen3_synthesize_unknown_ref_raises(tmp_path):
@@ -288,7 +287,7 @@ def test_qwen3_changed_speaker_regenerates_only_that_segment(tmp_path):
     assert len(voice_model.design_calls) == 2
 
 
-def test_qwen3_changed_emotion_regenerates_only_that_segment(tmp_path):
+def test_qwen3_emotion_change_keeps_stable_voice_audio(tmp_path):
     state = make_state(tmp_path)
     model = FakeQwenModel()
     voice_model = FakeVoiceModel()
@@ -307,9 +306,9 @@ def test_qwen3_changed_emotion_regenerates_only_that_segment(tmp_path):
         changed_script, VOICES, out, book=1, chapter=1, state=state
     )
 
-    assert len(model.calls) == 5
-    assert model.calls[-1]["text"] == "Line one."
-    assert "Mara_delivery_" in model.calls[-1]["ref_audio"]
+    # Base cloning has no emotion-control input, so an annotation-only change
+    # reuses the same character audio and identity reference.
+    assert len(model.calls) == 4
 
 
 def test_qwen3_resamples_to_sample_rate(tmp_path):

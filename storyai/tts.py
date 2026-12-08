@@ -42,7 +42,7 @@ QWEN_BASE_MODEL_ID = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 
 #: Transcript paired with every dynamically designed expressive reference clip.
 QWEN_REFERENCE_TEXT = REFERENCE_TEXT
-QWEN_VOICE_DESIGN_CACHE_VERSION = 2
+QWEN_VOICE_DESIGN_CACHE_VERSION = 3
 
 
 def _cache_fingerprint(value: Any) -> str:
@@ -77,7 +77,6 @@ def _segment_fingerprint(engine: str, segment: dict, voices: Dict[str, dict]) ->
         "engine": engine,
         "text": segment["text"],
         "speaker": speaker,
-        "emotion": normalize_emotion(segment.get("emotion")),
         "voice": voices.get(speaker),
     }
     if engine == "Qwen3TtsEngine":
@@ -218,12 +217,15 @@ def _write_wav(path: Path, frames: bytes) -> None:
 
 
 class Qwen3TtsEngine(TtsEngine):
-    """Qwen3-TTS (qwen-tts) engine using the VoiceDesign reference-clip flow.
+    """Qwen3-TTS using one stable VoiceDesign reference per character.
 
-    One reference clip is designed lazily per character/delivery cue by the
-    VoiceDesign model from the entry's ``description`` and cached under the
-    series dir (default ``output/series/voices/``); every line is synthesized
-    by the Base clone model against the matching clip. ``voices`` is the cast mapping
+    One neutral identity clip is designed lazily per character and cached
+    under the series dir (default ``output/series/voices/``); every line is
+    synthesized by the Base clone model against that same clip. This keeps
+    timbre and speaker identity stable across line-level emotion cues. Qwen's
+    Base clone API does not expose a natural-language emotion instruction;
+    emotion is therefore conveyed only by the line's text and punctuation.
+    ``voices`` is the cast mapping
     from ``storyai.voices.cast_voices`` (``{name: {"qwen3_voice",
     "description"}}``); it may be passed
     at construction or is set by :meth:`synthesize_chapter` before the
@@ -319,34 +321,26 @@ class Qwen3TtsEngine(TtsEngine):
     def _ensure_reference_clip(
         self, entry: dict, voice_ref: str, emotion: str = "neutral"
     ) -> Path:
-        """Return the designed clip for this character and free-form cue.
+        """Return the one stable identity reference clip for this character.
 
         The clip lives at the entry's ``qwen3_voice`` path under the
         series dir (``self._series_dir`` when set by
         :meth:`synthesize_chapter`, else the default ``output/series``).
-        If the file exists and is non-empty it is returned as-is;
-        otherwise VoiceDesign designs it from the character persona and
-        vocal delivery cue, and the WAV is cached atomically. The cache path
-        includes both character and cue so distinct personas never share a
-        clip, even when their cues match.
+        ``emotion`` is accepted for compatibility but intentionally does not
+        affect the reference: changing the clone reference per emotion caused
+        audible character-identity drift. If the identity clip is missing or
+        stale, VoiceDesign creates it from the stable voice persona and caches
+        it atomically.
         """
-        emotion = normalize_emotion(emotion)
         series_dir = self._series_dir if self._series_dir is not None else Path("output") / "series"
         base_clip = series_dir / entry["qwen3_voice"]
-        if emotion == "neutral":
-            clip = base_clip
-        else:
-            cue_key = _cache_fingerprint({"speaker": voice_ref, "cue": emotion})[:16]
-            clip = base_clip.with_name(
-                f"{base_clip.stem}_delivery_{cue_key}{base_clip.suffix}"
-            )
+        clip = base_clip
         fingerprint = _cache_fingerprint(
             {
                 "voice_ref": voice_ref,
                 "description": entry.get("description", ""),
-                "delivery": emotion,
                 "reference_text": QWEN_REFERENCE_TEXT,
-                "emotion_reference_version": QWEN_VOICE_DESIGN_CACHE_VERSION,
+                "voice_identity_version": QWEN_VOICE_DESIGN_CACHE_VERSION,
             }
         )
         if _cache_matches(clip, fingerprint):
@@ -356,18 +350,15 @@ class Qwen3TtsEngine(TtsEngine):
         _report_progress(self, f"Preparing voice for {voice_ref}{voice_count}…")
         self._load_models()
         _report_progress(self, f"Designing reference voice for {voice_ref}{voice_count}…")
-        delivery_instruct = (
-            "Apply a neutral emotion with natural, conversational delivery."
-            if emotion == "neutral"
-            else f"Apply this emotion as a vocal delivery: {emotion}."
-        )
         wavs, sr = self._voice_model.generate_voice_design(
             text=QWEN_REFERENCE_TEXT,
             language="English",
             instruct=(
                 f"{entry['description']}. "
-                f"{delivery_instruct} Preserve this character's recognizable "
-                "voice identity, accent, and vocal texture while applying the cue."
+                "Use a natural, conversational baseline delivery. This is the "
+                "character's stable voice identity reference, not a dramatic "
+                "performance. Preserve the specified accent, pitch, and vocal "
+                "texture without exaggerated emotion."
             ),
         )
         samples = [float(sample) for sample in wavs[0]]
@@ -393,7 +384,12 @@ class Qwen3TtsEngine(TtsEngine):
     def synthesize_segment(
         self, text: str, voice_ref: str, out_path: Path, emotion: str = "neutral"
     ) -> None:
-        """Synthesize a line against the speaker's reference for *emotion*."""
+        """Synthesize a line against the speaker's stable identity reference.
+
+        ``emotion`` is retained in the engine interface for script/cache
+        compatibility. Qwen3-TTS Base has no emotion instruction input, so
+        the line's semantic content and punctuation provide its delivery cues.
+        """
         out_path = Path(out_path)
         if out_path.exists() and out_path.stat().st_size > 0:
             return
@@ -401,7 +397,6 @@ class Qwen3TtsEngine(TtsEngine):
         if entry is None:
             known = ", ".join(sorted(self._voices)) or "(none set)"
             raise ValueError(f"unknown voice_ref {voice_ref!r}; known refs: {known}")
-        emotion = normalize_emotion(emotion)
         clip = self._ensure_reference_clip(entry, voice_ref, emotion)
         self._load_models()
         wavs, sr = self._model.generate_voice_clone(

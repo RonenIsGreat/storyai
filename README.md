@@ -26,13 +26,12 @@ run-state file, so **resume = re-scan of completed artifacts**.
    "Chapter one."); these are prepended in memory to the TTS script
    before synthesis — the on-disk script file is unchanged.
 
-Audio synthesis uses **Qwen3-TTS** with expressive, persona-specific
-reference clips.
-Qwen3-TTS creates and caches an expressive reference clip as needed for each
-character and free-form per-line vocal delivery cue, then clones each script
-segment from the matching character/cue reference. There is no fixed emotion
-list; cues can include both the feeling and how it should sound, such as
-"angry, controlled and clipped" or "desperate, breathless and urgent".
+Audio synthesis uses **Qwen3-TTS** with one stable, persona-specific
+reference clip per character. Every line from a character is cloned from that
+same reference, avoiding voice identity shifts when the script's emotion cue
+changes. Qwen3-TTS Base has no separate emotion instruction input, so line
+emotion is conveyed through the text and punctuation rather than by changing
+the reference voice. Emotion fields remain free-form for script annotation.
 
 ## Output layout
 
@@ -182,14 +181,15 @@ fallback.
 
 ## Qwen3-TTS (default engine)
 
-`Qwen3TtsEngine` implements the **VoiceDesign
-reference-clip flow**: for each character and distinct delivery cue, a short
-reference clip is designed from both the bible's voice description and the
-line's vocal direction. Each line is synthesized against the matching
-character/cue clip by the Base clone model, so the character retains a
-recognizable identity while emotions can sound distinct across characters.
-Reference clips are cached under `output/series/voices/` and reused across
-books and reruns. Install the engine with `pip install qwen-tts`
+`Qwen3TtsEngine` uses the VoiceDesign model to create one neutral baseline
+reference for each character, then uses the Base clone model to synthesize all
+of that character's lines from the same clip. This follows Qwen3-TTS's
+VoiceDesign plus voice-clone workflow while keeping each speaker's timbre
+consistent. The Base clone API does not accept a natural-language emotion
+instruction, so explicit line emotion cues do not independently control
+prosody; Qwen can still infer delivery from the line itself. Reference clips
+are cached under `output/series/voices/` and reused across books and reruns.
+Install the engine with `pip install qwen-tts`
 (its models download from Hugging Face on first run); if the package is
 missing, synthesis fails with an actionable `RuntimeError` naming the
 install command.
