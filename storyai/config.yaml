@@ -42,23 +42,46 @@ tone: >-
   Keep the humor original to this series;
   do not imitate any specific author or book. Let jokes arise from Daniel's
   point of view, character clashes, and the ridiculous logic of the game.
-  Keep prose plain, direct, conversational, and in everyday contemporary
-  English. Prefer familiar words and clear, mostly short sentences. Avoid
-  ornate, poetic, academic, or overly formal wording and elaborate metaphors.
+  WRITING STYLE: use very simple English, the way an ordinary person talks
+  out loud. Use short, common words (a 12-year-old should understand every
+  sentence). Most sentences should be under 15 words. One idea per sentence.
+  Use contractions (I'm, don't, can't). No fancy vocabulary, no poetic or
+  literary phrasing, no metaphors or similes unless they are quick and
+  everyday. Do not describe scenery, light, smells, or sounds in long
+  passages; give at most one short detail, then get back to what Daniel
+  thinks and does. Show action and reactions directly. Jokes should be
+  blunt and easy to follow.
 audience: adult readers of LitRPG and progression fantasy who enjoy irreverent,
   edgy humor, bizarre situations, and clear, accessible prose
 num_books: 3
 chapters_per_book: 24
 words_per_chapter: 3000
 pov: >-
-  First-person narration in Daniel Hayes's voice. Daniel tells the story as
-  "I" and "me," using his own direct, conversational perspective. Keep the
+  Strict first-person narration in Daniel Hayes's voice. Daniel tells the story
+  as "I" and "me," like he is talking to a friend. Stay inside Daniel's head
+  at all times. Most of the text should be what Daniel thinks, feels, notices,
+  assumes, complains about, and worries about, in his own simple words. React
+  to everything through his opinions and jokes instead of describing it like a
+  neutral narrator. Do NOT use a distant narrator voice, scene-setting
+  descriptions, or summaries of what "the group" or "the room" felt. Keep the
   narration within what Daniel sees, hears, thinks, remembers, or can
   reasonably infer. Never switch to another character's private thoughts or
-  to events Daniel cannot perceive.
+  to events Daniel cannot perceive. Write Daniel's thoughts as plain
+  sentences in the narration ("This is bad. Really bad.") with no quotation
+  marks and no italics, and use quotation marks ONLY for words that are spoken
+  out loud by a character.
 llm_model_path: "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf"
 llm_context_size: 12288
 llm_gpu_layers: -1
 avoid_phrases:
   - "suddenly"
   - "all of a sudden"
+  - "little did I know"
+  - "couldn't help but"
+  - "a testament to"
+  - "sent a shiver down my spine"
+  - "the air was thick with"
+  - "a breath I didn't know I was holding"
+  - "a mix of"
+  - "a symphony of"
+  - "orbs"
