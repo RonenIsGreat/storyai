@@ -10,7 +10,10 @@ import yaml
 
 from storyai import main
 from storyai.config import Config, ConfigError
-from storyai.planner import Planner, normalize_targets, validate_adaptive_outline
+from storyai.config import chapter_count_range
+from storyai.planner import (
+    Planner, normalize_targets, rebalance_targets, validate_adaptive_outline,
+)
 from storyai.progress import ProgressReporter
 from storyai.state import RunState, write_json
 from storyai.writer import LEDGER_KEYS, Writer, _apply_ledger_delta
@@ -153,6 +156,10 @@ def test_legacy_config_still_requires_counts(tmp_path):
         ({"target_words": 100000, "chapters": {"min": 2, "max": 3},
           "chapter_words": {"min": 500, "typical": 1000, "max": 1500}}, "cannot be split"),
         ({"target_words": 3000, "bogus": 1}, "unknown book_length"),
+        # 1-3 chapters of exactly 1000 words cannot come within 0% of 1500.
+        ({"target_words": 1500, "chapters": {"min": 1, "max": 3},
+          "chapter_words": {"min": 1000, "typical": 1000, "max": 1000},
+          "tolerance": 0}, "no chapter count"),
     ],
 )
 def test_book_length_errors(tmp_path, book_length, message):
@@ -232,6 +239,72 @@ def outline_of(n, words=1000):
             for i in range(n)
         ]
     }
+
+
+def test_chapter_count_range_uses_tolerance(tmp_path):
+    # 3000 words, chapters of 500-1000: 3 to 6 chapters fit exactly.
+    assert chapter_count_range(3000, 1, 10, 500, 1000, 0.0) == (3, 6)
+    # 10% tolerance lets 2700..3300 count: still 3 (2700/1000) to 6 (3300/500).
+    assert chapter_count_range(3000, 1, 10, 500, 1000, 0.10) == (3, 6)
+    # 20%: 2400..3600 -> 3 to 7 chapters.
+    assert chapter_count_range(3000, 1, 10, 500, 1000, 0.20) == (3, 7)
+    # Clipped to the configured chapter limits.
+    assert chapter_count_range(3000, 4, 5, 500, 1000, 0.10) == (4, 5)
+    # The config exposes it per book (per_book override for book 2).
+    config = Config.load(write_config(
+        tmp_path,
+        book_length={"target_words": 3000, "per_book": {2: 1500},
+                     "chapters": {"min": 1, "max": 10},
+                     "chapter_words": {"min": 500, "typical": 750, "max": 1000}},
+    ))
+    assert config.chapter_count_range(1) == (3, 6)
+    assert config.chapter_count_range(2) == (2, 3)
+
+
+def test_rebalance_targets_keeps_plan_within_tolerance():
+    # 1000 written + 2 x 1000 planned = 3000: on budget, unchanged.
+    assert rebalance_targets([1000, 1000], 1000, 3000, 500, 1500, 0.10) == [1000, 1000]
+    # 1250 + 2000 = 3250: 8% over, inside 10%, unchanged.
+    assert rebalance_targets([1000, 1000], 1250, 3000, 500, 1500, 0.10) == [1000, 1000]
+
+
+def test_rebalance_targets_rescales_after_drift():
+    # Chapter 1 ran short (400 of 1000): 2600 left for two chapters.
+    assert rebalance_targets([1000, 1000], 400, 3000, 500, 1500, 0.10) == [1300, 1300]
+    # Proportions are kept and limits respected.
+    result = rebalance_targets([600, 1200], 2000, 3000, 500, 1500, 0.10)
+    assert all(500 <= t <= 1500 for t in result)
+    assert result == [500, 500]  # 1000 left, already at the floor
+    # Nothing to rebalance.
+    assert rebalance_targets([], 500, 3000, 500, 1500, 0.10) == []
+
+
+def test_rebalance_outline_changes_only_remaining_chapters(tmp_path):
+    config = Config.load(write_config(tmp_path))  # 3000 words, 500-1500, 10%
+    outline = outline_of(3)  # 3 x 1000
+    # On budget: same object back.
+    assert main._rebalance_outline(config, outline, 1, 2, 1000) is outline
+    # Chapter 1 came in at 400 words: chapters 2-3 grow, chapter 1 untouched.
+    result = main._rebalance_outline(config, outline, 1, 2, 400)
+    assert [c["target_words"] for c in result["chapters"]] == [1000, 1300, 1300]
+    assert [c["target_words"] for c in outline["chapters"]] == [1000, 1000, 1000]
+
+
+def test_outline_chapter_count_must_fit_the_budget(tmp_path):
+    llm = ScriptedLLM()
+    config, state = make(tmp_path, llm, book_length={
+        "target_words": 3000, "chapters": {"min": 1, "max": 8},
+        "chapter_words": {"min": 500, "typical": 750, "max": 1000},
+    })
+    planner = Planner(config, state, llm)
+    assert "between 3 and 6" in planner._outline_rules(1)
+    check = planner._outline_validator(1)
+    check(outline_of(3))
+    check(outline_of(6))
+    with pytest.raises(ValueError):
+        check(outline_of(2))  # at most 2000 words: too short for 3000
+    with pytest.raises(ValueError):
+        check(outline_of(7))  # at least 3500 words: too long
 
 
 def test_normalize_targets_fits_budget_and_limits():
@@ -560,6 +633,10 @@ def test_adaptive_run_end_to_end(tmp_path, monkeypatch):
     # Chapter 2's scene plan was made after chapter 1's ledger fold.
     plan_prompts = llm.prompts("json", "Plan the scenes of chapter 2")
     assert "a rubber chicken" in plan_prompts[0]
+    # Chapter 1 came in far under its 1000 words, so the remaining chapters
+    # were rebalanced toward book 1's 3000-word budget (capped at 1500).
+    assert "add up to about 1500 words" in plan_prompts[0]
+    assert "add up to about 1000 words" in llm.prompts("json", "Plan the scenes of chapter 1")[0]
     # Book 2 chapter 1 starts from book 1's final ledger.
     book2_fold = [p for p in llm.prompts("json", "Update the continuity ledger")][3]
     assert "a rubber chicken" in book2_fold

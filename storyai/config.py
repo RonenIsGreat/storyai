@@ -19,8 +19,11 @@ Optional sections (nested in YAML, stored flat on the dataclass):
 - ``book_length`` switches on **adaptive planning**: the planner picks the
   number of chapters (``chapters.min``..``chapters.max``) and each chapter's
   length (``chapter_words.min``..``max``) so a book adds up to
-  ``target_words`` (``per_book`` overrides per book number, within
-  ``tolerance``). ``chapters_per_book`` / ``words_per_chapter`` are then
+  ``target_words`` (``per_book`` overrides per book number). ``tolerance``
+  (default 0.10) is how far a book may drift from its budget: it bounds
+  the chapter counts the planner may pick (:func:`chapter_count_range`)
+  and, while writing, how far written chapters may drift before the
+  remaining chapters' targets are rescaled. ``chapters_per_book`` / ``words_per_chapter`` are then
   optional and derived (``chapters.max`` / ``chapter_words.typical``).
   Without ``book_length`` the fixed legacy layout is used.
 - ``planning.outline_review``: critique-and-revise the book outline.
@@ -34,6 +37,7 @@ Optional sections (nested in YAML, stored flat on the dataclass):
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -344,6 +348,13 @@ class Config:
         """True when ``book_length`` is set: the planner sizes each book."""
         return self.book_target_words > 0
 
+    def chapter_count_range(self, book: int) -> Tuple[int, int]:
+        """Chapter counts that can fit *book*'s word budget (adaptive planning)."""
+        return chapter_count_range(
+            self.target_words_for_book(book), self.min_chapters, self.max_chapters,
+            self.chapter_words_min, self.chapter_words_max, self.length_tolerance,
+        )
+
     def target_words_for_book(self, book: int) -> int:
         """Word budget for *book* (adaptive planning), else the fixed total."""
         if not self.adaptive_planning:
@@ -491,6 +502,24 @@ def _positive_int(value: Any, label: str) -> int:
     return value
 
 
+def chapter_count_range(
+    words: int, min_chapters: int, max_chapters: int,
+    chapter_min: int, chapter_max: int, tolerance: float,
+) -> Tuple[int, int]:
+    """Smallest and largest chapter count that can reach *words* within *tolerance*.
+
+    *n* chapters of ``chapter_min..chapter_max`` words can add up to
+    anything in ``n * chapter_min .. n * chapter_max``; a count is usable
+    when that span meets ``words * (1 - tolerance) .. words * (1 + tolerance)``.
+    The result is clipped to ``min_chapters..max_chapters`` and is empty
+    (low > high) when no count fits.
+    """
+    eps = 1e-9
+    low = max(min_chapters, math.ceil(words * (1 - tolerance) / chapter_max - eps))
+    high = min(max_chapters, math.floor(words * (1 + tolerance) / chapter_min + eps))
+    return low, high
+
+
 def _parse_book_length(value: Any) -> Optional[Dict[str, Any]]:
     """Validate the optional ``book_length`` section (adaptive planning)."""
     if value is None:
@@ -547,6 +576,15 @@ def _parse_book_length(value: Any) -> Optional[Dict[str, Any]]:
             raise ConfigError(
                 f"book_length: {words_for_book} words cannot be split into "
                 f"{min_ch}-{max_ch} chapters of {low}-{high} words"
+            )
+        fewest, most = chapter_count_range(
+            words_for_book, min_ch, max_ch, low, high, float(tolerance)
+        )
+        if fewest > most:
+            raise ConfigError(
+                f"book_length: no chapter count between {min_ch} and {max_ch} "
+                f"with {low}-{high} words each comes within {float(tolerance):.0%} "
+                f"of {words_for_book} words; widen chapter_words or tolerance"
             )
     return {
         "target_words": target,

@@ -40,7 +40,7 @@ from .config import Config
 from .dashboard import ProgressDashboard
 from .finalize import finalize_book
 from .llm import LLMClient
-from .planner import Planner
+from .planner import Planner, rebalance_targets
 from .progress import ProgressReporter
 from .state import RunState
 from .tts import (
@@ -74,6 +74,39 @@ def _chapter_count(state: RunState, config: Config, book: int) -> int:
     """Chapters in *book*: the outline decides (adaptive planning), else the config."""
     count = state.book_chapter_count(book)
     return count if count else config.chapters_per_book
+
+
+def _rebalance_outline(
+    config: Config, outline: Dict[str, Any], book: int, chapter: int, written: int
+) -> Dict[str, Any]:
+    """Outline with chapters *chapter*.. retargeted after *written* words.
+
+    Adaptive planning only. When the words already written plus the
+    remaining outline targets drift more than ``book_length.tolerance``
+    from the book budget, the remaining targets are rescaled
+    (:func:`~storyai.planner.rebalance_targets`). The result depends only
+    on chapters already on disk, so a resumed run gets the same targets.
+    The saved ``outline.json`` is not changed.
+    """
+    chapters = outline["chapters"]
+    planned = [
+        int(c.get("target_words") or config.words_per_chapter)
+        for c in chapters[chapter - 1:]
+    ]
+    targets = rebalance_targets(
+        planned,
+        written,
+        config.target_words_for_book(book),
+        config.chapter_words_min,
+        config.chapter_words_max,
+        config.length_tolerance,
+    )
+    if targets == planned:
+        return outline
+    updated = [dict(c) for c in chapters]
+    for entry, words in zip(updated[chapter - 1:], targets):
+        entry["target_words"] = words
+    return dict(outline, chapters=updated)
 
 
 def run_pipeline(
@@ -159,6 +192,7 @@ def run_pipeline(
         )
         num_chapters = len(outline["chapters"])
         ledger = final_ledger
+        written_words = 0  # words in this book's chapters so far
         for chapter in range(1, num_chapters + 1):
             reporter.set_chapter(chapter, num_chapters)
             prior_summaries: Dict[int, str] = {}
@@ -169,6 +203,10 @@ def run_pipeline(
                 if text is not None:
                     prior_summaries[prev] = text
 
+            if config.adaptive_planning:
+                outline = _rebalance_outline(
+                    config, outline, book, chapter, written_words
+                )
             entry = outline["chapters"][chapter - 1]
             if config.adaptive_planning:
                 reporter.set_step("plan_chapter")
@@ -188,6 +226,7 @@ def run_pipeline(
                 prior_summaries=prior_summaries,
                 ledger=ledger,
             )
+            written_words += len(text.split())
             reporter.add_words(
                 len(text.split()), count_for_rate=not chapter_was_cached
             )

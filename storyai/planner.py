@@ -301,6 +301,25 @@ def normalize_targets(targets: List[int], total: int, low: int, high: int) -> Li
     return [int(min(high, max(low, round(v / 50) * 50))) for v in values]
 
 
+def rebalance_targets(
+    planned: List[int], written: int, total: int, low: int, high: int, tolerance: float
+) -> List[int]:
+    """Targets for the chapters still to write, given *written* words so far.
+
+    *planned* holds the outline targets of the remaining chapters. While
+    ``written + sum(planned)`` stays within *tolerance* of the book budget
+    *total* the plan is kept; once the drift is larger, the remaining
+    targets are rescaled (proportions kept, each within ``low..high``) to
+    cover what is left of the budget.
+    """
+    planned = [int(t) for t in planned]
+    if not planned or total <= 0:
+        return planned
+    if abs(written + sum(planned) - total) <= tolerance * total:
+        return planned
+    return normalize_targets(planned, max(0, total - written), low, high)
+
+
 # ---------------------------------------------------------------------------
 # Planner
 # ---------------------------------------------------------------------------
@@ -654,10 +673,11 @@ Respond with a JSON object:
     def _outline_rules(self, book_num: int) -> str:
         cfg = self.config
         target = cfg.target_words_for_book(book_num)
+        fewest, most = cfg.chapter_count_range(book_num)
         return f"""
 Respond with a JSON object:
 {{"chapters": [one object per chapter]}}
-Book length: about {target:,} words in total. Choose the number of chapters yourself, between {cfg.min_chapters} and {cfg.max_chapters}, to fit the story.
+Book length: about {target:,} words in total. Choose the number of chapters yourself, between {fewest} and {most}, to fit the story.
 Each chapter object MUST have:
 - "number": the chapter number (integer, starting at 1)
 - "title": a short chapter title
@@ -668,9 +688,15 @@ Each chapter object MUST have:
 - "end_hook": one sentence: the question, threat or turn the chapter ends on
 Rules: every chapter must change something; connect chapters by cause and effect; vary chapter types (never three of the same type in a row); never repeat an earlier chapter's situation or joke; place the reveals where the plan says."""
 
-    def _outline_validator(self):
-        cfg = self.config
-        return lambda obj: validate_adaptive_outline(obj, cfg.min_chapters, cfg.max_chapters)
+    def _outline_validator(self, book_num: int):
+        """Outline check: fields, plus a chapter count that can fit the budget.
+
+        The count range comes from ``book_length.tolerance``
+        (:meth:`Config.chapter_count_range`); an outline outside it is
+        rejected, so the LLM call retries with the error in context.
+        """
+        fewest, most = self.config.chapter_count_range(book_num)
+        return lambda obj: validate_adaptive_outline(obj, fewest, most)
 
     def _finalize_outline(self, book_num: int, outline: Dict[str, Any]) -> Dict[str, Any]:
         """Renumber chapters, normalise types and fit targets to the book budget."""
@@ -736,7 +762,7 @@ Rules: every chapter must change something; connect chapters by cause and effect
             draft = self.llm.complete_json(
                 prompt,
                 system=_PLANNER_SYSTEM,
-                schema_validator=self._outline_validator(),
+                schema_validator=self._outline_validator(book_num),
                 max_tokens=6144,
             )
             draft = self._finalize_outline(book_num, draft)
@@ -787,7 +813,7 @@ Return {"issues": []} if the outline is already strong."""
                 revised = self.llm.complete_json(
                     revise_prompt,
                     system=_PLANNER_SYSTEM,
-                    schema_validator=self._outline_validator(),
+                    schema_validator=self._outline_validator(book_num),
                     max_tokens=6144,
                 )
                 outline = self._finalize_outline(book_num, revised)
