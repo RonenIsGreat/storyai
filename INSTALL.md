@@ -1,8 +1,8 @@
 # StoryAI — Install & Local Setup
 
 Step-by-step setup for running StoryAI locally: what you need, how to
-install it, how to configure it, and how to run a small smoke test before
-a full series.
+install it, how to configure it, and how to run a short trial before a
+full series.
 
 ## What you need
 
@@ -68,7 +68,7 @@ skips itself with a recorded reason until the lockfile exists).
 
 ## 2. Configure
 
-Edit `storyai/config.yaml`:
+Edit `config.yaml` in the project folder:
 
 | Key                 | Meaning                                    | Example                             |
 | ------------------- | ------------------------------------------ | ----------------------------------- |
@@ -86,23 +86,23 @@ Edit `storyai/config.yaml`:
 | `llm_gpu_layers`    | GPU layers (`-1` = all; `0` = CPU)         | `-1`                                 |
 | `avoid_phrases`     | *(optional)* style rules the writer avoids | list of strings                     |
 | `trial`             | *(optional)* write (and voice) only the first N chapters of book 1, then stop | `chapters: 3`, `audio: true` |
-| `voice_sample`      | *(optional)* a short sample of the narration voice for every scene prompt | 150–250 words |
+| `voice_sample`      | *(optional)* sample of the narration voice for every scene prompt; written automatically when left out | your own text, or `off` |
 | `interiority`       | *(optional)* `light`, `medium` or `heavy` inner thought | `light` |
 
 The other optional sections (`sampling`, `planning`, `review`,
 `avoid_patterns`, `tts`) are listed in the README.
 
-**Small test config:** `storyai/config.small.yaml` is a ready-made
-smoke-run config (1 book, 2–3 chapters, about 1,200 words).
-Use it with `--config storyai/config.small.yaml`; leave your real
-`config.yaml` untouched.
+**Trial runs:** `config.yaml` ships with `trial: {chapters: 3, audio:
+true}`, so a run plans book 1, writes and voices its first three chapters
+and stops. For a quicker smoke test of the whole pipeline, run
+`run --chapters 1`.
 
 ## 3. Check the local model
 
 Smoke-test the configured GGUF (prints the model's reply; no artifacts written):
 
 ```powershell
-.venv\Scripts\python -m storyai.main --config storyai/config.yaml ping
+.venv\Scripts\python -m storyai.main --config config.yaml ping
 ```
 
 Success = the model's reply text is printed.
@@ -112,7 +112,7 @@ Success = the model's reply text is printed.
 All commands are run from the repository root (artifacts go to
 `output/` relative to the current directory). The CLI is
 `python -m storyai.main [global flags] <command>`; the global flag is
-`--config PATH` (default `storyai/config.yaml`).
+`--config PATH` (default `config.yaml`).
 
 | Command | What it does |
 |---|---|
@@ -123,27 +123,20 @@ All commands are run from the repository root (artifacts go to
 | `ping` | Trivial LLM round-trip. |
 | `write --beats beats.yaml [--book N] [--chapter N]` | Write one chapter from a hand-written beats file (tuning mode). The beats file is a YAML **list of non-empty strings**, one per beat. |
 
-**Recommended first run — the small test:**
-
-```powershell
-.venv\Scripts\python -m storyai.main --config storyai/config.small.yaml run
-.venv\Scripts\python -m storyai.main --config storyai/config.small.yaml status
-```
-
-Then a trial of the real series: `config.yaml` ships with `trial:
+**Recommended first run — a trial:** `config.yaml` ships with `trial:
 chapters: 3`, so this plans book 1, writes and voices its first three
-chapters, and stops:
+chapters, and stops (add `--chapters 1` for a quicker smoke test):
 
 ```powershell
-.venv\Scripts\python -m storyai.main --config storyai/config.yaml run
-.venv\Scripts\python -m storyai.metrics output/book_01/chapters --config storyai/config.yaml
+.venv\Scripts\python -m storyai.main --config config.yaml run
+.venv\Scripts\python -m storyai.metrics output/book_01/chapters --config config.yaml
 ```
 
 When you are happy, continue with the whole series (the trial chapters
 are reused): delete the `trial` section, or run
 
 ```powershell
-.venv\Scripts\python -m storyai.main --config storyai/config.yaml run --full
+.venv\Scripts\python -m storyai.main --config config.yaml run --full
 ```
 
 The run and audio commands automatically open the progress dashboard in your
@@ -152,11 +145,11 @@ and is available only while the command is running.
 
 On Windows, after completing setup, double-click `run_storyai.bat` in the
 repository folder to start or resume the main series with the dashboard. The
-batch file uses `.venv\Scripts\python.exe` and `storyai/config.yaml`.
+batch file uses `.venv\Scripts\python.exe` and `config.yaml`.
 
 ```powershell
-.venv\Scripts\python -m storyai.main --config storyai/config.yaml run
-.venv\Scripts\python -m storyai.main --config storyai/config.yaml audio
+.venv\Scripts\python -m storyai.main --config config.yaml run
+.venv\Scripts\python -m storyai.main --config config.yaml audio
 ```
 
 ### Phase notes
@@ -214,7 +207,7 @@ after finalization does not redo the book.
 | Symptom                                                                  | Cause / fix                                                                                                                          |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `llama-cpp-python was installed without GPU offload support` | Install the CUDA-enabled wheel using the command in section 1. |
-| `GGUF model file not found` | Check `llm_model_path` in `storyai/config.yaml`. |
+| `GGUF model file not found` | Check `llm_model_path` in `config.yaml`. |
 | `ffmpeg` not found during assembly                                       | Install ffmpeg and make sure it is on `PATH` (`ffmpeg -version`).                                                                    |
 | `error: qwen-tts is not installed; install it with: pip install qwen-tts` | Audio phase without Qwen3-TTS. Install it with `pip install qwen-tts`. |
 | `error: prior book ledger is corrupt: ...` (or similar "corrupt" errors) | An artifact on disk failed validation. Inspect or delete the named file **and** its `state.json` entry, then re-run.                 |

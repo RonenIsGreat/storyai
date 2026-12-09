@@ -12,7 +12,7 @@ if not exist "%PYTHON%" (
     exit /b 1
 )
 
-"%PYTHON%" -m storyai.main --config storyai/config.yaml run
+"%PYTHON%" -m storyai.main --config config.yaml run
 set "RUN_EXIT_CODE=%ERRORLEVEL%"
 
 if not "%RUN_EXIT_CODE%"=="0" echo StoryAI exited with code %RUN_EXIT_CODE%.

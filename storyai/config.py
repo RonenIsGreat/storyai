@@ -33,7 +33,8 @@ Optional sections (nested in YAML, stored flat on the dataclass):
   ``simile_max_per_1k``, ``thought_run_max``, ``feeling_repeat_max``,
   ``cross_chapter_repeats``).
 - ``avoid_patterns``: extra review checks, ``name: {pattern, max_per_1k}``.
-- ``voice_sample`` (narration example for every scene prompt) and
+- ``voice_sample`` (narration example for every scene prompt: generated
+  once per series when absent or ``auto``, your own text, or ``off``) and
   ``interiority`` (``light`` / ``medium`` / ``heavy``).
 - ``sampling.plan`` / ``sampling.json``: sampling for planning calls and
   for critique and ledger calls; ``sampling.dry_multiplier`` for drafting.
@@ -322,9 +323,13 @@ class Config:
         sampling = _sampling_group(sampling_raw, "sampling", DEFAULT_SAMPLING)
 
         voice_sample = raw.get("voice_sample") or ""
+        if voice_sample is False:
+            voice_sample = "off"
         if not isinstance(voice_sample, str):
-            raise ConfigError("config key 'voice_sample' must be text")
+            raise ConfigError("config key 'voice_sample' must be auto, off or text")
         voice_sample = voice_sample.strip()
+        if voice_sample.casefold() in ("auto", "off"):
+            voice_sample = voice_sample.casefold().replace("auto", "")
         if len(voice_sample.split()) > VOICE_SAMPLE_MAX_WORDS:
             raise ConfigError(
                 f"config key 'voice_sample' is {len(voice_sample.split())} words; "

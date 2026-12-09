@@ -210,6 +210,49 @@ def test_no_voice_sample_section_without_one(tmp_path):
     assert "VOICE SAMPLE" not in llm.prompts("complete", "Write this scene:")[0]
 
 
+GOOD_SAMPLE = '"Tea?" the man asked. "Always," I said. ' + (
+    "He poured it wrong, as usual, and I drank it anyway. " * 10
+)
+BROODY_SAMPLE = "I felt tired. I felt old. I felt sick. I felt done. " * 6 + '"Hi," I said.'
+
+
+def test_voice_sample_is_generated_once_and_used_in_scene_prompts(tmp_path):
+    llm = ScriptedLLM(complete=[
+        ("narration voice", GOOD_SAMPLE),
+        ("Write this scene:", 'I ran.\n\n[Sarah] "Go," Sarah said.'),
+    ])
+    config, state = make(tmp_path, llm)
+    planner = Planner(config, state, llm)
+    sample = planner.voice_sample(BIBLE)
+    assert sample == GOOD_SAMPLE.strip()
+    assert state.step_path("plan", 0, 0, "voice_sample").read_text(encoding="utf-8").strip() == sample
+    prompt = llm.prompts("complete", "narration voice")[0]
+    assert "Daniel Hayes" in prompt and "deadpan" in prompt  # the narrator's card
+    assert planner.voice_sample(BIBLE) == sample
+    assert len(llm.prompts("complete", "narration voice")) == 1  # resumed from disk
+    Writer(config, state, llm).write_chapter(1, 1, scene_entry(), BIBLE)
+    assert "He poured it wrong" in llm.prompts("complete", "Write this scene:")[0]
+
+
+def test_voice_sample_retries_with_its_problems_and_keeps_the_best(tmp_path):
+    llm = ScriptedLLM(complete=[("narration voice", [BROODY_SAMPLE, GOOD_SAMPLE])])
+    config, state = make(tmp_path, llm)
+    assert Planner(config, state, llm).voice_sample(BIBLE) == GOOD_SAMPLE.strip()
+    prompts = llm.prompts("complete", "narration voice")
+    assert len(prompts) == 2
+    assert "filter_words" in prompts[1] and "write a new one without them" in prompts[1]
+
+
+def test_voice_sample_from_config_or_off_makes_no_call(tmp_path):
+    llm = ScriptedLLM()
+    config, state = make(tmp_path, llm, voice_sample="My own voice. \"Hi,\" I said.")
+    assert Planner(config, state, llm).voice_sample(BIBLE).startswith("My own voice.")
+    off, off_state = make(tmp_path, llm, voice_sample="off")
+    assert Planner(off, off_state, llm).voice_sample(BIBLE) == ""
+    assert llm.calls == []
+    assert Config.load(write_config(tmp_path, voice_sample="AUTO")).voice_sample == ""
+
+
 def test_light_interiority_caps_scene_cards_at_medium(tmp_path):
     plan = json.loads(json.dumps(CHAPTER_PLAN))
     plan["scenes"][0]["interiority"] = "high"

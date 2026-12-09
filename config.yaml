@@ -94,28 +94,12 @@ tense: past tense
 # How much inner thought scene plans allow: light | medium | heavy.
 # light: almost all scenes low, sequels medium, never a long reflection.
 interiority: light
-# A short sample of the narration voice, put into every scene prompt
-# (a 12B model copies an example better than it follows rules). DRAFT:
-# rewrite it until it sounds exactly like Daniel. Keep it under 250 words.
-voice_sample: |
-  The floor was cold. That was the first bad sign. The second was the blue
-  box floating over my face.
-  WELCOME, PLAYER. YOU HAVE BEEN SELECTED.
-  "Selected for what?" I said. Nobody answered. Typical.
-  I sat up. My back cracked. There were maybe twenty of us in a stone room.
-  A guy in a suit was crying. A woman in gym clothes was already doing
-  lunges, which seemed optimistic.
-  "Okay," I said. "Who's in charge?"
-  "Not you," the gym woman said.
-  "Thanks. Great start."
-  The box flashed again. CLASS ASSIGNED: UNREGISTERED.
-  I tapped it, because I work in an office and that's what we do with error
-  messages. Nothing happened. I tapped it harder.
-  "It's not a microwave," the gym woman said.
-  "Everything's a microwave if you're desperate enough."
-  The door at the end of the room ground open. Something on the other side
-  laughed. Not a nice laugh. A laugh with teeth.
-  I stood up anyway. Somebody had to go first, and the crying guy was busy.
+# voice_sample: a 150-250 word sample of the narration voice that goes into
+# every scene prompt (a 12B model copies an example better than it follows
+# rules). Left out, it is written automatically once per series from the
+# POV, tone and the narrator's bible card, checked like a scene, and saved
+# to output/series/voice_sample.md. Set your own text here to override it,
+# or `off` to use none.
 # Target share of words spoken out loud (book average, 0-1). Used in the
 # scene prompt and by `python -m storyai.metrics`.
 dialogue_share: 0.35

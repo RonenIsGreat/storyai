@@ -120,6 +120,11 @@ def complete_side_effect(prompt, *args, **kwargs):
         return "Mara fled through the city."
     if "one-paragraph summary of the whole book" in prompt:
         return "Book one: Mara survived the flood."
+    if "sample of this series' narration voice" in prompt:
+        # Long enough to pass the sample's checks on the first attempt.
+        return '"Tea?" the man asked. "Always," I said. ' + (
+            "He poured it wrong, as usual, and I drank it anyway. " * 10
+        )
     raise AssertionError(f"unexpected complete prompt: {prompt[:80]!r}")
 
 
@@ -308,12 +313,12 @@ def test_interrupted_run_resumes_without_redoing_book_one(env):
     # Full first run (2 books x 2 chapters, 3 beats each):
     #   LLM: 2 bible/arc + 2 outlines + 12 scenes (2x2x3 beats)
     #        + 4 chapter summaries
-    #        + 2 book summaries + 4 ledger folds = 26
+    #        + 2 book summaries + 4 ledger folds + 1 voice sample = 27
     #   synth: 4 (one per chapter)
     # The exact counts asserted below (12 LLM / 2 synth) are strictly less
     # than this, so the assertion would fail if book 1 were redone.
     first_run_llm_calls = llm_call_count(env["llm"])
-    assert first_run_llm_calls == 26
+    assert first_run_llm_calls == 27
     assert env["engine"].synthesize_chapter.call_count == 4
 
     llm = env["llm"]

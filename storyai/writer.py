@@ -565,11 +565,12 @@ class Writer:
             f"- Tone: {cfg.tone}\n"
             f"- Never use these phrases: {phrases}"
         )
-        if cfg.voice_sample:
+        sample = self._narration_sample()
+        if sample:
             style += (
                 "\n\nVOICE SAMPLE\nThis is how the narration should sound. Match its "
                 "voice, rhythm, sentence length and humour; never copy its events "
-                "or lines.\n---\n" + cfg.voice_sample + "\n---"
+                "or lines.\n---\n" + sample + "\n---"
             )
 
         # 2. Scene craft: what makes this scene work, and the dialogue target.
@@ -987,6 +988,19 @@ class Writer:
     # ------------------------------------------------------------------
     # Scene drafting, speaker resolution, review and emotion labels
     # ------------------------------------------------------------------
+
+    def _narration_sample(self) -> str:
+        """The voice sample for scene prompts: the config's text, else the
+        generated ``series/voice_sample.md``; empty when ``voice_sample: off``."""
+        sample = self.config.voice_sample
+        if sample == "off":
+            return ""
+        if sample:
+            return sample
+        path = self.state.step_path("plan", 0, 0, "voice_sample")
+        if self.state.is_done("plan", 0, 0, "voice_sample") and path.is_file():
+            return path.read_text(encoding="utf-8").strip()
+        return ""
 
     def _earlier_ngram_counts(self, book: int, chapter: int) -> Any:
         """4-word phrase counts over the narration of chapters 1..chapter-1."""

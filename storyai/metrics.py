@@ -3,7 +3,7 @@
 Run it on one or more chapter files or folders to compare runs::
 
     python -m storyai.metrics output/book_01/chapters
-    python -m storyai.metrics --config storyai/config.yaml chapter_01.md chapter_02.md
+    python -m storyai.metrics --config config.yaml chapter_01.md chapter_02.md
 
 For each chapter it reads ``chapter_NN.blocks.json`` when present (exact
 dialogue/narration split from the writer) and otherwise the ``.md`` file

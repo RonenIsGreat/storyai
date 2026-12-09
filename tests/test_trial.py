@@ -10,7 +10,8 @@ import pytest
 from storyai import main
 from storyai.progress import ProgressReporter
 from tests.test_adaptive_pipeline import (
-    BIBLE, BOOK_PLAN, CHAPTER_PLAN, LEDGER_DELTA, SCENE_PROSE, ScriptedLLM, make, outline_of,
+    BIBLE, BOOK_PLAN, CHAPTER_PLAN, LEDGER_DELTA, SCENE_PROSE, VOICE_SAMPLE, ScriptedLLM, make,
+    outline_of,
 )
 
 ARC = {"books": [
@@ -26,6 +27,7 @@ def scripted_llm():
             ("Write this scene:", SCENE_PROSE),
             ("Summarize the following chapter", "Daniel survived."),
             ("one-paragraph summary of the whole book", "Book one summary."),
+            ("narration voice", VOICE_SAMPLE),
         ],
         complete_json=[
             ("series bible", BIBLE),

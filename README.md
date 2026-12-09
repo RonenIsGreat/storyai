@@ -10,7 +10,9 @@ run-state file, so **resume = re-scan of completed artifacts**.
 1. **Writing phase** — StoryAI loads the configured GGUF model in-process
    with llama.cpp and offloads its layers to the GPU.
    - **Series:** premise → series bible (`bible.json`: world, rules,
-     characters with aliases, personality and speech style) → arc plan
+     characters with aliases, personality and speech style) → a sample
+     of the narration voice (`voice_sample.md`, used in every scene
+     prompt) → arc plan
      (`arc.json`: per book goal, climax, change, clues revealed and
      questions kept open).
    - **Book** (with `book_length` set): book plan (`book_plan.json`:
@@ -93,6 +95,7 @@ Zero-padded numbers throughout (`book_01`, `chapter_01`):
 output/
   series/
     bible.json        # series bible (characters, world, rules)
+    voice_sample.md   # generated narration voice sample
     arc.json          # multi-book arc plan
     voices.json       # voice assignments for TTS
     voices/           # neutral clips + <character>/<emotion>.wav bank
@@ -137,7 +140,7 @@ silently retried.
 
 ## Configuration
 
-Edit `storyai/config.yaml`:
+Edit `config.yaml`:
 
 | Key                | Meaning                                    |
 |--------------------|--------------------------------------------|
@@ -155,7 +158,7 @@ Edit `storyai/config.yaml`:
 | `llm_gpu_layers`   | GPU layers (`-1` = all; `0` = CPU)         |
 | `avoid_phrases`    | *(optional)* style rules the writer avoids |
 | `tense`            | *(optional)* narrative tense (default `past tense`) |
-| `voice_sample`     | *(optional)* up to 400 words of the narration voice, put into every scene prompt as an example to match |
+| `voice_sample`     | *(optional)* a sample of the narration voice put into every scene prompt as an example to match. Left out (or `auto`), it is written once per series from the POV, tone and the narrator's bible card, checked like a scene (retried up to twice) and saved to `output/series/voice_sample.md`. Your own text (up to 400 words) overrides it; `off` uses none |
 | `interiority`      | *(optional)* `light`, `medium` or `heavy`: how much inner thought scene plans allow (`light` never allows a long reflection) |
 | `avoid_patterns`   | *(optional)* extra review checks: `name: {pattern: <regex>, max_per_1k: <n>}` on narration; `filter_words` / `similes` replace the built-in ones |
 | `trial`            | *(optional)* `chapters` (0 = off), `audio` (true): see *Trial runs* below |
@@ -203,7 +206,7 @@ avoid-phrase hits (with variants), `avoid_patterns`, runs of thought
 sentences and repeated phrases for any chapters, with no LLM calls:
 
 ```
-python -m storyai.metrics output/book_01/chapters --config storyai/config.yaml
+python -m storyai.metrics output/book_01/chapters --config config.yaml
 ```
 
 For reference, the book 2 draft written before the prose-quality changes
@@ -245,16 +248,16 @@ dashboard in your browser. The localhost URL is also printed in the terminal.
 
 On Windows, double-click [`run_storyai.bat`](run_storyai.bat) in the project
 folder to start or resume the main series with the dashboard. It uses the
-project's `.venv` and `storyai/config.yaml`.
+project's `.venv` and `config.yaml`.
 
 ```
 python -m storyai.main run
-python -m storyai.main --config storyai/config.yaml run
+python -m storyai.main --config config.yaml run
 ```
 
 Global flag (accepted before the subcommand):
 
-- `--config PATH` — config YAML path (default: `storyai/config.yaml`).
+- `--config PATH` — config YAML path (default: `config.yaml`).
 
 Subcommands:
 
@@ -298,7 +301,7 @@ Manual check that the configured GGUF loads and answers a prompt:
 2. Run the ping command:
 
    ```
-   .venv\Scripts\python.exe -m storyai.main --config storyai/config.yaml ping
+   .venv\Scripts\python.exe -m storyai.main --config config.yaml ping
    ```
 
 Success = the model's reply text is printed. If retries become a problem

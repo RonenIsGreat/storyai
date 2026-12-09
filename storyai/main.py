@@ -61,7 +61,8 @@ from .tts import (
 from .voices import cast_voices, create_engine
 from .writer import Writer, load_beats_yaml
 
-DEFAULT_CONFIG = Path(__file__).parent / "config.yaml"
+#: The config in the project folder (next to the ``storyai`` package).
+DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config.yaml"
 
 
 def _read_json(path: Path) -> Any:
@@ -230,6 +231,8 @@ def run_pipeline(
     reporter.set_step("plan")
     reporter.set_detail("Building series bible")
     bible = planner.series_bible()
+    reporter.set_detail("Writing a sample of the narration voice")
+    planner.voice_sample(bible)
     reporter.set_detail("Planning the book arc")
     arc = planner.series_arc(bible)
 

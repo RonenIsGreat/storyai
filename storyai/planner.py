@@ -47,7 +47,11 @@ from typing import Any, Dict, List, Optional
 
 from storyai.config import Config
 from storyai.llm import LLMClient, validate_schema
-from storyai.state import RunState, write_json
+from storyai import metrics as prose_metrics
+from storyai.state import RunState, atomic_write, write_json
+
+#: Length range for the generated narration voice sample, in words.
+VOICE_SAMPLE_WORDS = (150, 250)
 
 __all__ = [
     "Planner",
@@ -442,6 +446,95 @@ Include enough supporting characters (allies, rivals, a face for the antagonist 
         )
         self._finish_step("plan", 0, 0, "bible", bible)
         return bible
+
+    # ------------------------------------------------------------------
+    # Step 1b: narration voice sample
+    # ------------------------------------------------------------------
+
+    def voice_sample(self, bible: Dict[str, Any]) -> str:
+        """Create (or re-read) the narration voice sample for every scene prompt.
+
+        A config ``voice_sample`` text is used as is, and ``off`` turns the
+        sample off; otherwise a 150-250 word sample is written once per
+        series from the POV, tone and the narrator's bible card and saved to
+        ``series/voice_sample.md``. It shows an everyday moment outside the
+        plot, so only the voice carries over. Each attempt is measured with
+        the same checks as a scene (banned phrases, filter words, similes,
+        thought runs, some dialogue); failures are fed back for up to two
+        retries and the attempt with the fewest problems is kept.
+        """
+        configured = self.config.voice_sample
+        if configured == "off":
+            return ""
+        if configured:
+            return configured
+        if self.state.is_done("plan", 0, 0, "voice_sample"):
+            path = self.state.step_path("plan", 0, 0, "voice_sample")
+            return path.read_text(encoding="utf-8").strip()
+
+        narrator = _narrator_card(bible)
+        low, high = VOICE_SAMPLE_WORDS
+        base_prompt = (
+            f"Write a short sample of this series' narration voice: {low}-{high} words.\n\n"
+            + self._series_context()
+            + f"\nTense: {self.config.tense}\n"
+            + (f"\nNarrator:\n{narrator}\n" if narrator else "")
+            + """
+Rules:
+- Show an ordinary small moment that is NOT part of the plot: no events, places or other characters from the story, so it shows only HOW the story sounds.
+- Follow the point of view, tense and tone exactly, including every writing-style rule in the tone.
+- Include two or three short spoken lines in double quotes, traded with one other unnamed person.
+- Keep thoughts short: one line at most, then something happens or someone speaks.
+- No filter phrases (I felt, I saw, I realized, I could see) and at most one comparison with "like".
+- Plain text only: no title, no heading, no notes before or after."""
+        )
+        best: Optional[tuple[int, str]] = None
+        problems: List[str] = []
+        for _attempt in range(3):
+            prompt = base_prompt
+            if problems and best is not None:
+                prompt += (
+                    "\n\nYour last sample had these problems; write a new one without them:\n- "
+                    + "\n- ".join(problems)
+                )
+            text = self.llm.complete(
+                prompt,
+                system=_PLANNER_SYSTEM,
+                max_tokens=900,
+                temperature=self.config.plan_temperature,
+                min_p=self.config.plan_min_p,
+            )
+            text = _clean_sample(text)
+            problems = self._voice_sample_problems(text)
+            if best is None or len(problems) < best[0]:
+                best = (len(problems), text)
+            if not problems:
+                break
+        sample = best[1] if best else ""
+        if sample:
+            atomic_write(self.state.step_path("plan", 0, 0, "voice_sample"), sample + "\n")
+            self.state.mark_done("plan", 0, 0, "voice_sample")
+        return sample
+
+    def _voice_sample_problems(self, text: str) -> List[str]:
+        """Measurable problems in a generated voice sample (empty = fine)."""
+        cfg = self.config
+        low, high = VOICE_SAMPLE_WORDS
+        patterns = prose_metrics.review_patterns(cfg)
+        measured = prose_metrics.measure_text("sample", text, cfg.avoid_phrases, patterns)
+        problems: List[str] = []
+        if not low * 0.7 <= measured.words <= high * 1.3:
+            problems.append(f"it is {measured.words} words; write {low}-{high}")
+        if measured.dialogue_words == 0:
+            problems.append("it has no spoken lines in double quotes")
+        if measured.avoid_hits:
+            problems.append("it uses banned phrases: " + ", ".join(sorted(measured.avoid_hits)))
+        for name, _pattern, limit in patterns:
+            if measured.per_1k(measured.pattern_hits.get(name, 0)) > limit:
+                problems.append(f"too many '{name}' matches (limit {limit:g} per 1000 words)")
+        if prose_metrics.thought_runs(measured.narration_stretches, cfg.thought_run_max):
+            problems.append("it has a long run of thoughts with no action or speech")
+        return problems
 
     # ------------------------------------------------------------------
     # Step 2: multi-book arc
@@ -884,6 +977,36 @@ Return {"issues": []} if the outline is already strong."""
                 outline["review_issues"] = issues[:8]
         self._finish_step("plan", book_num, 0, "outline", outline)
         return outline
+
+
+def _narrator_card(bible: Optional[Dict[str, Any]]) -> str:
+    """A short card for the protagonist (the narrator in first person)."""
+    characters = bible.get("characters", []) if isinstance(bible, dict) else []
+    characters = [c for c in characters if isinstance(c, dict) and c.get("name")]
+    if not characters:
+        return ""
+    narrator = next(
+        (c for c in characters if "protagonist" in str(c.get("role", "")).casefold()),
+        characters[0],
+    )
+    lines = [str(narrator["name"])]
+    for key, label in (("personality", "Personality"), ("speech_style", "Talks like"),
+                       ("want", "Wants"), ("wants", "Wants")):
+        value = narrator.get(key)
+        if value:
+            lines.append(f"{label}: {_text(value, 300)}")
+    return "\n".join(lines)
+
+
+def _clean_sample(text: Any) -> str:
+    """Strip code fences, a leading title line and surrounding whitespace."""
+    text = str(text or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`").split("\n", 1)[-1].strip()
+    lines = text.splitlines()
+    if lines and (lines[0].startswith("#") or lines[0].rstrip(":").lower().endswith("sample")):
+        text = "\n".join(lines[1:]).strip()
+    return text
 
 
 def _setup_text(setup: Any, with_payoff: bool = False) -> str:

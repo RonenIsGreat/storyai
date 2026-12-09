@@ -106,6 +106,11 @@ def make(tmp_path, llm, **overrides):
     return config, state
 
 
+VOICE_SAMPLE = (
+    'The kettle clicked off. "Tea?" the man asked. "Always," I said. '
+    "He poured it wrong, as usual."
+)
+
 SCENE_PROSE = (
     "I stepped into the warehouse.\n\n"
     '[Sarah] "You call that a plan?" Sarah said.\n\n'
@@ -594,6 +599,7 @@ def test_adaptive_run_end_to_end(tmp_path, monkeypatch):
             ("Write this scene:", SCENE_PROSE),
             ("Summarize the following chapter", "Daniel survived."),
             ("one-paragraph summary of the whole book", "Book summary."),
+            ("narration voice", VOICE_SAMPLE),
         ],
         complete_json=[
             ("series bible", BIBLE),

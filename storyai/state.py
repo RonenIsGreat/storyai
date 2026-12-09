@@ -54,6 +54,7 @@ from typing import Any, Dict, List, Optional, Tuple
 _STEP_TEMPLATES: Dict[Tuple[str, str], str] = {
     ("plan", "bible"): "series/bible.json",
     ("plan", "arc"): "series/arc.json",
+    ("plan", "voice_sample"): "series/voice_sample.md",
     ("audio", "voices"): "series/voices.json",
     ("plan", "book_plan"): "book_{book:02d}/book_plan.json",
     ("plan", "outline_draft"): "book_{book:02d}/outline_draft.json",
