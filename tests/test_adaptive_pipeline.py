@@ -495,7 +495,8 @@ def test_review_revises_a_scene_that_fails_checks(tmp_path):
     store = json.loads(writer._blocks_path(1, 1).read_text())
     review = store["0"]["review"]
     assert review["revisions"] == 1
-    assert any("banned phrases: suddenly" in issue for issue in review["issues"])
+    assert any("any variant of them: suddenly" in issue for issue in review["issues"])
+    assert any("Thoughts stall the action" in issue for issue in review["issues"])
     assert any("filter phrases" in issue for issue in review["issues"])
     assert any("spoken" in issue for issue in review["issues"])
     # The revision fixed the banned phrase and filter words (fewer issues remain).
@@ -503,7 +504,7 @@ def test_review_revises_a_scene_that_fails_checks(tmp_path):
     assert not any("banned" in issue or "filter" in issue for issue in review["remaining"])
     assert store["0"]["prose"] == LONG_SCENE
     revise = llm.prompts("complete", "DRAFT TO REVISE")[0]
-    assert "Remove these banned phrases: suddenly" in revise
+    assert "Remove these banned phrases and any variant of them: suddenly" in revise
 
 
 def test_review_keeps_the_draft_when_revision_is_worse(tmp_path):
@@ -567,7 +568,8 @@ def test_ledger_keeps_new_keys_and_trims_used_bits():
     assert len(ledger["used_bits"]) == 40
     assert ledger["used_bits"][-1] == "new 2"
     assert ledger["open_threads"] == ["who?"]
-    assert set(ledger) == set(LEDGER_KEYS)
+    # Newer keys (characters, clues_revealed, setups_open) appear once used.
+    assert set(ledger) == set(LEDGER_KEYS) - {"characters", "clues_revealed", "setups_open"}
 
 
 # ---------------------------------------------------------------------------

@@ -16,6 +16,7 @@ from array import array
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from storyai.progress import log_event
 from storyai.state import RunState, atomic_write
 from storyai.emotions import EMOTION_DIRECTIONS, REFERENCE_TEXT, normalize_emotion, to_intensity
 from storyai.voices import TtsEngine
@@ -36,6 +37,10 @@ PAUSE_MS = 300
 
 #: Longer silence inserted before a scene-break segment (milliseconds).
 SCENE_PAUSE_MS = 900
+
+#: Silence before a new paragraph within a scene (milliseconds); emotion
+#: pauses shorten it in heated exchanges and lengthen it after sad lines.
+PARAGRAPH_PAUSE_MS = 550
 
 #: The Qwen3-TTS VoiceDesign checkpoint (designs reference clips).
 QWEN_VOICEDESIGN_MODEL_ID = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
@@ -118,6 +123,28 @@ def _pause_before(previous: Optional[dict], segment: dict, base_ms: int) -> int:
     ):
         return min(base_ms, _FAST_PAUSE_MS)
     return base_ms
+
+
+def _apply_gain(frames: bytes, db: float) -> bytes:
+    """Scale 16-bit PCM *frames* by *db* decibels, clipping at full scale."""
+    if not db or not frames:
+        return frames
+    factor = 10 ** (db / 20.0)
+    samples = array("h")
+    samples.frombytes(frames)
+    for index, value in enumerate(samples):
+        samples[index] = max(-32768, min(32767, int(round(value * factor))))
+    return samples.tobytes()
+
+
+def _segment_gain_db(engine: Any, segment: dict) -> float:
+    """Volume change for a whispered or shouted line (``tts.*_gain_db``)."""
+    emotion = normalize_emotion(segment.get("emotion"))
+    if emotion == "whisper":
+        return float(engine._setting("whisper_gain_db", -4.0))
+    if emotion == "shout":
+        return float(engine._setting("shout_gain_db", 3.0))
+    return 0.0
 
 
 def _cosine(a: List[float], b: List[float]) -> float:
@@ -557,6 +584,13 @@ class Qwen3TtsEngine(TtsEngine):
                         samples = _resample(samples, sr, SAMPLE_RATE)
                     best = (score, samples, sr)
         if best is None or best[0] < threshold:
+            log_event(
+                self._series_root().parent,
+                "emotion_fallback",
+                f"voice={voice_ref} emotion={emotion} uses the neutral clip "
+                f"(best similarity {'none' if best is None else round(best[0], 3)}, "
+                f"threshold {threshold})",
+            )
             atomic_write(
                 fallback,
                 json.dumps(
@@ -642,8 +676,19 @@ class Qwen3TtsEngine(TtsEngine):
         if not self._duration_ok(text, samples):
             neutral = self._ensure_reference_clip(entry, voice_ref)
             retry, _ = self._clone(text, neutral, QWEN_REFERENCE_TEXT)
-            if self._duration_ok(text, retry) or clip == neutral:
+            kept = self._duration_ok(text, retry) or clip == neutral
+            if kept:
                 samples = retry
+            book, chapter = getattr(self, "_current_chapter", (None, None))
+            log_event(
+                self._series_root().parent,
+                "audio_regenerated",
+                f"voice={voice_ref} emotion={emotion} length looked wrong; "
+                f"{'used' if kept else 'kept the first take over'} the neutral retake: "
+                f"{text[:60]!r}",
+                book=book,
+                chapter=chapter,
+            )
         _write_wav(out_path, _samples_to_pcm16(samples))
 
     def preview_voices(self, voices: Dict[str, dict], out_dir: Path, series_dir: Path) -> List[Path]:
@@ -690,13 +735,18 @@ class Qwen3TtsEngine(TtsEngine):
         silence is inserted between consecutive segments; the pause before
         a segment flagged ``scene_break`` is the longer
         :data:`SCENE_PAUSE_MS` (the longer pause marks scene transitions;
-        the first segment gets no leading pause). Sets ``self._series_dir``
+        the first segment gets no leading pause), and before a
+        ``paragraph_break`` it is :data:`PARAGRAPH_PAUSE_MS`. With
+        ``tts.emotion_pauses`` non-scene pauses shorten in heated exchanges
+        and lengthen after sad lines. Whispered and shouted lines get the
+        ``tts.whisper_gain_db`` / ``shout_gain_db`` volume change. Sets ``self._series_dir``
         to ``Path(state.root) / "series"`` and ``self._voices`` to *voices*
         before the segment loop and records the step as done.
         """
         out_path = Path(out_path)
         self._series_dir = Path(state.root) / "series"
         self._voices = dict(voices)
+        self._current_chapter = (book, chapter)
         segments = script["segments"]
         speakers = list(dict.fromkeys(segment["speaker"] for segment in segments))
         self._voice_position = {speaker: index for index, speaker in enumerate(speakers, 1)}
@@ -733,9 +783,12 @@ class Qwen3TtsEngine(TtsEngine):
         emotion_pauses = bool(self._setting("emotion_pauses", True))
         for index, segment in enumerate(segments, start=1):
             if index > 1:
-                pause = scene_pause_ms if segment.get("scene_break") else pause_ms
-                if emotion_pauses and not segment.get("scene_break"):
-                    pause = _pause_before(segments[index - 2], segment, pause)
+                if segment.get("scene_break"):
+                    pause = scene_pause_ms
+                else:
+                    pause = PARAGRAPH_PAUSE_MS if segment.get("paragraph_break") else pause_ms
+                    if emotion_pauses:
+                        pause = _pause_before(segments[index - 2], segment, pause)
                 frames.append(make_silence_frames(pause))
             seg_path = seg_dir / f"seg_{index:02d}.wav"
             _report_progress(
@@ -744,7 +797,9 @@ class Qwen3TtsEngine(TtsEngine):
             )
             _synthesize_cached_segment(self, segment, self._voices, seg_path)
             with wave.open(str(seg_path), "rb") as wav:
-                frames.append(wav.readframes(wav.getnframes()))
+                frames.append(_apply_gain(
+                    wav.readframes(wav.getnframes()), _segment_gain_db(self, segment)
+                ))
         _write_wav(out_path, b"".join(frames))
         _write_cache_record(out_path, chapter_fingerprint)
         state.mark_done("audio", book, chapter, "synth")

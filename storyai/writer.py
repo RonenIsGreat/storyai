@@ -118,6 +118,7 @@ from storyai.dialogue_parse import (
 from storyai.emotions import normalize_emotion, to_intensity, to_palette
 from storyai import metrics as prose_metrics
 from storyai.llm import LLMClient, LLMError, strip_code_fences
+from storyai.progress import log_event
 from storyai.state import RunState, atomic_write, write_json
 
 __all__ = ["Writer", "load_beats_yaml"]
@@ -141,8 +142,10 @@ _MAX_SCENE_WORDS = 1500
 #: already used (so later chapters don't repeat them).
 LEDGER_KEYS = (
     "locations", "knowledge", "injuries", "items", "relationships",
-    "open_threads", "used_bits",
+    "open_threads", "used_bits", "characters", "clues_revealed", "setups_open",
 )
+#: Keys added later: a stored ledger without them still loads (they start empty).
+_OPTIONAL_LEDGER_KEYS = frozenset({"characters", "clues_revealed", "setups_open"})
 #: ``used_bits`` keeps only the newest entries so prompts stay small.
 _USED_BITS_LIMIT = 40
 SCENE_BLOCKS_VERSION = 2
@@ -153,6 +156,13 @@ _INTERIORITY = {
     "low": "Keep thoughts to a line or two in the whole scene; stay in action and dialogue.",
     "medium": "A few short thoughts are fine, each leading straight to what happens next.",
     "high": "One short reflective paragraph is fine; it must end with a decision.",
+}
+
+#: How the chapter planner should spread interiority, per ``interiority`` setting.
+_INTERIORITY_RULES = {
+    "light": '"low" for almost every scene; "medium" only for a short sequel; never "high"',
+    "medium": '"low" for action and dialogue scenes, "medium" for mixed, "high" only for a rare quiet turning point',
+    "heavy": '"medium" for most scenes, "high" for quiet turning points, "low" for fights and chases',
 }
 
 #: Name parts that are too generic to identify a character on their own.
@@ -315,7 +325,10 @@ def _tts_segments(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "speaker": block["speaker"],
             "text": block["text"],
             "kind": block["kind"],
-            "scene_break": index == 0 or block["break_before"],
+            # scene_break: first line of a scene (long pause); paragraph_break:
+            # a new paragraph (medium pause, shortened in heated exchanges).
+            "scene_break": index == 0,
+            "paragraph_break": index > 0 and bool(block["break_before"]),
             "emotion": block["emotion"],
             "intensity": block.get("intensity", "low"),
         }
@@ -552,6 +565,12 @@ class Writer:
             f"- Tone: {cfg.tone}\n"
             f"- Never use these phrases: {phrases}"
         )
+        if cfg.voice_sample:
+            style += (
+                "\n\nVOICE SAMPLE\nThis is how the narration should sound. Match its "
+                "voice, rhythm, sentence length and humour; never copy its events "
+                "or lines.\n---\n" + cfg.voice_sample + "\n---"
+            )
 
         # 2. Scene craft: what makes this scene work, and the dialogue target.
         share = getattr(cfg, "dialogue_share", 0.35)
@@ -591,9 +610,15 @@ class Writer:
         presence_context += "\n" + "\n".join(str(n) for n in card_names)
         matched = self._scene_characters(beat, bible, presence_context)
         if matched:
-            characters_block = "\n".join(
-                self._format_character(c) for c in matched
-            )
+            states = getattr(self, "_character_states", None) or {}
+            cards = []
+            for character in matched:
+                card_text = self._format_character(character)
+                now = states.get(str(character.get("name", "")).casefold())
+                if now:
+                    card_text += "\n  Right now: " + now
+                cards.append(card_text)
+            characters_block = "\n".join(cards)
         else:
             characters_block = "No named characters in this beat."
 
@@ -797,6 +822,7 @@ class Writer:
         title = outline_entry.get("title")
         summary = outline_entry.get("summary")
         used_bits = ledger.get("used_bits") if isinstance(ledger, dict) else None
+        self._character_states = _character_states(ledger)
         return self._write_structured_chapter(
             book,
             chapter,
@@ -839,6 +865,12 @@ class Writer:
             characters if isinstance(characters, list) else [], narration_speaker
         )
         summaries = [card["summary"] for card in cards]
+        # Phrases the book's earlier chapters already used (review check).
+        self._earlier_ngrams = (
+            self._earlier_ngram_counts(book, chapter)
+            if self.config.review_enabled and self.config.cross_chapter_repeats
+            else None
+        )
 
         if blocks_path.is_file():
             try:
@@ -934,6 +966,8 @@ class Writer:
                 prompt, target_words, card, cast, character_names,
                 narration_speaker, [c["name"] for c in present], index,
             )
+            for note in (review or {}).get("speaker_notes", []):
+                log_event(self.state.root, "speaker", note, book, chapter, index + 1)
             record: Dict[str, Any] = {"blocks": blocks, "prose": prose}
             if review is not None:
                 record["review"] = review
@@ -954,6 +988,21 @@ class Writer:
     # Scene drafting, speaker resolution, review and emotion labels
     # ------------------------------------------------------------------
 
+    def _earlier_ngram_counts(self, book: int, chapter: int) -> Any:
+        """4-word phrase counts over the narration of chapters 1..chapter-1."""
+        texts = []
+        for previous in range(1, chapter):
+            path = self._blocks_path(book, previous)
+            if not path.is_file():
+                continue
+            try:
+                store = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(store, dict):
+                texts.append(prose_metrics.measure_blocks(str(previous), store).narration_text)
+        return prose_metrics.ngram_counts(texts) if texts else None
+
     def _complete_scene(self, prompt: str, max_tokens: int) -> str:
         return self.llm.complete(
             prompt,
@@ -961,6 +1010,11 @@ class Writer:
             temperature=self.config.draft_temperature,
             min_p=self.config.draft_min_p,
             repeat_penalty=self.config.draft_repeat_penalty,
+            **(
+                {"dry_multiplier": self.config.draft_dry_multiplier}
+                if self.config.draft_dry_multiplier
+                else {}
+            ),
         ).strip()
 
     @staticmethod
@@ -1012,7 +1066,8 @@ class Writer:
             )
         if notes:
             review = dict(review or {})
-            review["speaker_notes"] = notes
+            # A kept revision records its own notes; otherwise the draft's.
+            review.setdefault("speaker_notes", notes)
         blocks = self._label_emotions(blocks)
         return blocks, prose, review
 
@@ -1111,24 +1166,53 @@ class Writer:
     ) -> List[str]:
         """Measurable problems in a drafted scene (empty list = passes)."""
         cfg = self.config
-        measured = prose_metrics.measure_blocks("scene", {"0": {"blocks": blocks}}, cfg.avoid_phrases)
+        patterns = prose_metrics.review_patterns(cfg)
+        measured = prose_metrics.measure_blocks(
+            "scene", {"0": {"blocks": blocks}}, cfg.avoid_phrases, patterns
+        )
         issues: List[str] = []
         if measured.avoid_hits:
             issues.append(
-                "Remove these banned phrases: " + ", ".join(sorted(measured.avoid_hits))
+                "Remove these banned phrases and any variant of them: "
+                + ", ".join(sorted(measured.avoid_hits))
             )
         if measured.words >= 150:
-            filters = measured.per_1k(measured.filter_hits)
-            if filters > cfg.filter_max_per_1k:
+            for name, _pattern, limit in patterns:
+                rate = measured.per_1k(measured.pattern_hits.get(name, 0))
+                if rate <= limit:
+                    continue
+                if name == "filter_words":
+                    issues.append(
+                        f"Too many filter phrases (I felt, I saw, I realized, I could see...): "
+                        f"{rate:.1f} per 1000 words. State things directly instead."
+                    )
+                elif name == "similes":
+                    issues.append(
+                        f"Too many 'like a' comparisons ({rate:.1f} per 1000 words). "
+                        "Keep at most one or two, quick and everyday."
+                    )
+                else:
+                    issues.append(
+                        f"Too many '{name}' matches ({rate:.1f} per 1000 words, limit "
+                        f"{limit:g}). Rewrite those sentences."
+                    )
+        for run in prose_metrics.thought_runs(measured.narration_stretches, cfg.thought_run_max)[:2]:
+            issues.append(
+                f"Thoughts stall the action at: '{run}...'. Cut that run of thoughts "
+                "to one line and move on to what happens."
+            )
+        feelings = prose_metrics.repeated_feelings(measured.narration_text, cfg.feeling_repeat_max)
+        for word, count in sorted(feelings.items(), key=lambda item: -item[1])[:2]:
+            issues.append(
+                f"The narration names the feeling '{word}' {count} times. "
+                "Show it once, then move on."
+            )
+        earlier = getattr(self, "_earlier_ngrams", None)
+        if cfg.cross_chapter_repeats and earlier:
+            for gram, count in prose_metrics.repeats_from_earlier(measured.narration_text, earlier):
                 issues.append(
-                    f"Too many filter phrases (I felt, I saw, I realized, I could see...): "
-                    f"{filters:.1f} per 1000 words. State things directly instead."
-                )
-            similes = measured.per_1k(measured.tics.get("like a", 0))
-            if similes > cfg.simile_max_per_1k:
-                issues.append(
-                    f"Too many 'like a' comparisons ({similes:.1f} per 1000 words). "
-                    "Keep at most one or two, quick and everyday."
+                    f"The phrase '{gram}' was already used {count} times in earlier "
+                    "chapters; say it differently or cut it."
                 )
         solo = present_count < 2
         quiet = str(card.get("kind", "")).lower() == "sequel" or str(
@@ -1168,7 +1252,9 @@ List at most 4 concrete problems, only real ones, for example: the scene's goal 
 Return {"issues": []} if the scene works."""
         )
         try:
-            payload = self.llm.complete_json(prompt, max_tokens=512, temperature=0.2)
+            payload = self.llm.complete_json(
+                prompt, max_tokens=512, temperature=self.config.json_temperature
+            )
         except (LLMError, ValueError, TypeError):
             return []
         if not isinstance(payload, dict) or not isinstance(payload.get("issues"), list):
@@ -1222,6 +1308,7 @@ Return {"issues": []} if the scene works."""
                 break
             blocks, prose, checks = new_blocks, new_prose, new_checks
             review["revisions"] = rounds
+            review["speaker_notes"] = list(_notes)
             issues = list(checks)
         review["remaining"] = checks
         return blocks, prose, review
@@ -1315,6 +1402,9 @@ Return {"issues": []} if the scene works."""
         ledger_text = json.dumps(
             {k: v for k, v in (ledger or {}).items() if v}, ensure_ascii=False
         ) if ledger else "{}"
+        interiority_rule = _INTERIORITY_RULES.get(
+            self.config.interiority, _INTERIORITY_RULES["medium"]
+        )
         prompt = (
             f"Plan the scenes of chapter {chapter} (about {target} words).\n\n"
             f"Genre: {self.config.genre}\nPoint of view: {pov} (first person)\n"
@@ -1349,7 +1439,7 @@ Each scene object MUST have:
 - "turn": what changes or goes wrong by the end
 - "characters": names of the characters who appear, exactly as in the cast list
 - "location": where it happens
-- "interiority": "low" for action and dialogue scenes, "medium" for mixed, "high" only for a rare quiet turning point
+- "interiority": {interiority_rule}
 - "target_words": this scene's length; the scenes add up to about {target} words
 - "ends_with": the line of action or tension the scene ends on
 Scenes connect by cause and effect. Don't reuse jokes or situations from the ledger. Don't resolve open threads early unless this chapter's summary does."""
@@ -1358,7 +1448,8 @@ Scenes connect by cause and effect. Don't reuse jokes or situations from the led
             prompt,
             schema_validator=lambda obj: _validate_chapter_plan(obj, max_scenes),
             max_tokens=2048,
-            temperature=0.6,
+            temperature=self.config.plan_temperature,
+            min_p=self.config.plan_min_p,
         )
         characters = bible.get("characters", []) if isinstance(bible, dict) else []
         cast = CastIndex.from_characters(
@@ -1369,7 +1460,10 @@ Scenes connect by cause and effect. Don't reuse jokes or situations from the led
             card = dict(card)
             card["kind"] = "sequel" if str(card.get("kind", "")).strip().lower() == "sequel" else "scene"
             level = str(card.get("interiority", "")).strip().lower()
-            card["interiority"] = level if level in _INTERIORITY else "low"
+            level = level if level in _INTERIORITY else "low"
+            if self.config.interiority == "light" and level == "high":
+                level = "medium"  # light interiority: no long reflection at all
+            card["interiority"] = level
             names = card.get("characters") if isinstance(card.get("characters"), list) else []
             resolved = [cast.resolve(str(n)) for n in names]
             card["characters"] = list(dict.fromkeys(n for n in resolved if n))
@@ -1521,12 +1615,20 @@ Scenes connect by cause and effect. Don't reuse jokes or situations from the led
                 "promises and clues (remove one when the story resolves it). "
                 "used_bits holds short labels for the jokes, gags and striking "
                 "images this chapter used, so later chapters don't repeat them. "
+                "characters holds one object per important character for their "
+                "state right now: {\"name\", \"where\", \"wants_now\", \"condition\", "
+                "\"stance\"} (stance = how they feel about the narrator); when a "
+                "character's state changes, remove their old object and add the new "
+                "one. clues_revealed lists mystery clues and answers the reader has "
+                "learned. setups_open lists planted set-ups (objects, promises, "
+                "hints) still waiting for a payoff; remove one when it pays off. "
                 "Each list entry must be a string or an object."
             )
             delta = self.llm.complete_json(
                 prompt,
                 schema_validator=_validate_ledger_delta,
                 max_tokens=2048,
+                temperature=self.config.json_temperature,
             )
             ledger = _apply_ledger_delta(previous, delta)
             write_json(substep_path, ledger)
@@ -1600,11 +1702,13 @@ def _load_ledger_artifact(path: Path) -> Dict[str, Any]:
 
 
 def _validate_ledger(obj: Any) -> None:
-    """Light ledger check: 5 required keys, each a list of strings/objects."""
+    """Light ledger check: the ledger keys, each a list of strings/objects."""
     if not isinstance(obj, dict):
         raise ValueError("expected a JSON object, got " + type(obj).__name__)
     for key in LEDGER_KEYS:
         if key not in obj:
+            if key in _OPTIONAL_LEDGER_KEYS:
+                continue
             raise ValueError(f"missing required key: {key!r}")
         value = obj[key]
         if not isinstance(value, list):
@@ -1650,6 +1754,27 @@ def _validate_ledger_delta(obj: Any) -> None:
                     )
 
 
+def _character_states(ledger: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """Ledger ``characters`` entries as ``{casefolded name: one-line state}``."""
+    states: Dict[str, str] = {}
+    entries = ledger.get("characters") if isinstance(ledger, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not str(entry.get("name", "")).strip():
+            continue
+        parts = [
+            f"{label}: {entry[key]}"
+            for key, label in (
+                ("where", "where"), ("wants_now", "wants"),
+                ("condition", "condition"), ("stance", "stance"),
+            )
+            if str(entry.get(key, "")).strip()
+        ]
+        if parts:
+            # The newest entry for a name wins.
+            states[str(entry["name"]).strip().casefold()] = "; ".join(parts)
+    return states
+
+
 def _apply_ledger_delta(
     previous: Optional[Dict[str, Any]], delta: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -1667,6 +1792,9 @@ def _apply_ledger_delta(
             if entry not in ledger[key]:
                 ledger[key].append(entry)
     ledger["used_bits"] = ledger["used_bits"][-_USED_BITS_LIMIT:]
+    for key in _OPTIONAL_LEDGER_KEYS:
+        if not ledger[key]:
+            del ledger[key]  # newer keys appear only once they hold something
     _validate_ledger(ledger)
     return ledger
 

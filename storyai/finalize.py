@@ -64,7 +64,9 @@ def finalize_book(
     3. Create ``final/<slug>/`` (``final_root`` defaults to ``"final"``);
        on a name collision append ``-2``, ``-3``, ... until free.
     4. Move each chapter MP3 into the final dir.
-    5. Delete the book's work tree (``output/book_XX``).
+    5. Copy the book summary and final ledger to ``series/`` (the next
+       book is planned from them), then delete the book's work tree
+       (``output/book_XX``).
     6. Clear the book's step keys from state.json (series-level keys,
        book=0, are untouched).
     7. Write the series-level receipt and mark the step done — the
@@ -100,6 +102,15 @@ def finalize_book(
 
     for i in range(1, num_chapters + 1):
         shutil.move(str(audio_dir / f"chapter_{i:02d}.mp3"), str(final_dir / f"chapter_{i:02d}.mp3"))
+
+    # The next book is planned from this book's summary and final ledger:
+    # keep copies under series/ before the work tree goes.
+    for step in ("book_summary", "ledger"):
+        source = state.step_path("write", book, 0, step)
+        if source.is_file():
+            kept = state.step_path("series", book, 0, step)
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, kept)
 
     shutil.rmtree(state.root / f"book_{book:02d}")
 

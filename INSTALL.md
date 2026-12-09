@@ -85,9 +85,15 @@ Edit `storyai/config.yaml`:
 | `llm_context_size`  | Model context window                       | `12288`                              |
 | `llm_gpu_layers`    | GPU layers (`-1` = all; `0` = CPU)         | `-1`                                 |
 | `avoid_phrases`     | *(optional)* style rules the writer avoids | list of strings                     |
+| `trial`             | *(optional)* write (and voice) only the first N chapters of book 1, then stop | `chapters: 3`, `audio: true` |
+| `voice_sample`      | *(optional)* a short sample of the narration voice for every scene prompt | 150–250 words |
+| `interiority`       | *(optional)* `light`, `medium` or `heavy` inner thought | `light` |
+
+The other optional sections (`sampling`, `planning`, `review`,
+`avoid_patterns`, `tts`) are listed in the README.
 
 **Small test config:** `storyai/config.small.yaml` is a ready-made
-smoke-run config (1 book × 2 chapters × ~400 words ≈ a dozen LLM calls).
+smoke-run config (1 book, 2–3 chapters, about 1,200 words).
 Use it with `--config storyai/config.small.yaml`; leave your real
 `config.yaml` untouched.
 
@@ -110,8 +116,9 @@ All commands are run from the repository root (artifacts go to
 
 | Command | What it does |
 |---|---|
-| `run [--export {m4b,mp3}]` | Full pipeline: writing + audio. Automatically opens the live localhost progress dashboard. `--export` is legacy, no effect (the combined audiobook file was removed; the per-chapter MP3s in `final/<title>/` are the final product). |
-| `audio [--export {m4b,mp3}]` | Audio phase only — **zero LLM calls**. Automatically opens the live localhost progress dashboard. `--export` is legacy, no effect (see above). |
+| `run [--chapters N] [--no-audio] [--full] [--export {m4b,mp3}]` | Full pipeline: writing + audio. Automatically opens the live localhost progress dashboard. `--chapters N` makes it a trial (book 1's first N chapters), `--no-audio` stops a trial after writing, `--full` ignores the config's `trial` section. `--export` is legacy, no effect (the combined audiobook file was removed; the per-chapter MP3s in `final/<title>/` are the final product). |
+| `audio [--chapters N] [--export {m4b,mp3}]` | Audio phase only — **zero LLM calls**. With a `trial` section (or `--chapters N`) it voices the trial chapters of book 1. Automatically opens the live localhost progress dashboard. `--export` is legacy, no effect (see above). |
+| `voices` | Render every character in every emotion to `output/series/voices/preview/` for a listen. |
 | `status` | Done/pending per pipeline step. |
 | `ping` | Trivial LLM round-trip. |
 | `write --beats beats.yaml [--book N] [--chapter N]` | Write one chapter from a hand-written beats file (tuning mode). The beats file is a YAML **list of non-empty strings**, one per beat. |
@@ -123,10 +130,20 @@ All commands are run from the repository root (artifacts go to
 .venv\Scripts\python -m storyai.main --config storyai/config.small.yaml status
 ```
 
-Then a real series:
+Then a trial of the real series: `config.yaml` ships with `trial:
+chapters: 3`, so this plans book 1, writes and voices its first three
+chapters, and stops:
 
 ```powershell
 .venv\Scripts\python -m storyai.main --config storyai/config.yaml run
+.venv\Scripts\python -m storyai.metrics output/book_01/chapters --config storyai/config.yaml
+```
+
+When you are happy, continue with the whole series (the trial chapters
+are reused): delete the `trial` section, or run
+
+```powershell
+.venv\Scripts\python -m storyai.main --config storyai/config.yaml run --full
 ```
 
 The run and audio commands automatically open the progress dashboard in your

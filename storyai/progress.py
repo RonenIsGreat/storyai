@@ -57,6 +57,41 @@ except ImportError:  # pragma: no cover - exercised only without rich
 WORDS_PER_TOKEN = 0.75
 
 
+def log_event(
+    root: Path | str,
+    event: str,
+    message: str,
+    book: Optional[int] = None,
+    chapter: Optional[int] = None,
+    scene: Optional[int] = None,
+) -> None:
+    """Append one event line (a fallback or a retry) to ``<root>/progress.log``.
+
+    Format::
+
+        2026-12-10T10:00:00+13:00 event=speaker book=1 chapter=2 scene=3 no marker, ...
+
+    Used for speaker fallbacks, emotion clips that fell back to neutral and
+    regenerated audio, so a run can be checked without reading every file.
+    Never raises: logging must not stop a run.
+    """
+    timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    where = " ".join(
+        f"{name}={value}"
+        for name, value in (("book", book), ("chapter", chapter), ("scene", scene))
+        if value is not None
+    )
+    text = " ".join(str(message).split())
+    line = f"{timestamp} event={event}" + (f" {where}" if where else "") + f" {text}"
+    try:
+        path = Path(root)
+        path.mkdir(parents=True, exist_ok=True)
+        with open(path / "progress.log", "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
 class _NoopConsole:
     """Fallback console when rich is unavailable and none was provided."""
 
@@ -121,6 +156,8 @@ class ProgressReporter:
         self._work_measured_units = 0
         self._work_measured_seconds = 0.0
         self.finished: bool = False
+        #: Per-chapter prose metrics for the dashboard (newest last).
+        self.quality: list[Dict[str, Any]] = []
 
     # ------------------------------------------------------------------
     # Public API
@@ -170,6 +207,15 @@ class ProgressReporter:
         """Update the current activity within a step without extra output."""
         self.detail = detail
         self._refresh(batch=bool(detail))
+
+    def add_chapter_quality(self, book: int, chapter: int, row: Dict[str, Any]) -> None:
+        """Record a written chapter's prose metrics (shown on the dashboard)."""
+        row = dict(row, book=book, chapter=chapter)
+        self.quality = [
+            r for r in self.quality if (r.get("book"), r.get("chapter")) != (book, chapter)
+        ] + [row]
+        self.quality = self.quality[-40:]
+        self._refresh()
 
     def add_words(self, n: int, *, count_for_rate: bool = True) -> None:
         """Add *n* words to the written counter.
@@ -329,6 +375,7 @@ class ProgressReporter:
             "eta_scope": eta_scope,
             "elapsed_seconds": elapsed,
             "finished": self.finished,
+            "quality": list(self.quality),
         }
 
     def _print_separator(self) -> None:

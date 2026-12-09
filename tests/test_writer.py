@@ -326,6 +326,7 @@ def test_game_message_uses_game_character_voice_in_script(tmp_path):
         "text": "[WELCOME TO THE GAME]",
         "kind": "dialogue",
         "scene_break": True,
+        "paragraph_break": False,
         "emotion": "excited",
         "intensity": "low",
     }

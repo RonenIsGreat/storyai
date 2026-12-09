@@ -23,21 +23,32 @@ Optional sections (nested in YAML, stored flat on the dataclass):
   (default 0.10) is how far a book may drift from its budget: it bounds
   the chapter counts the planner may pick (:func:`chapter_count_range`)
   and, while writing, how far a book may run over its budget before the
-  remaining chapters' targets are scaled down (they are never raised). ``chapters_per_book`` / ``words_per_chapter`` are then
+  remaining chapters' targets are scaled down (they are never raised).
+  ``chapters_per_book`` / ``words_per_chapter`` are then
   optional and derived (``chapters.max`` / ``chapter_words.typical``).
   Without ``book_length`` the fixed legacy layout is used.
 - ``planning.outline_review``: critique-and-revise the book outline.
 - ``review``: per-scene checks and revision (``enabled``, ``max_revisions``,
   ``llm_critique``, ``min_scene_dialogue``, ``filter_max_per_1k``,
-  ``simile_max_per_1k``).
+  ``simile_max_per_1k``, ``thought_run_max``, ``feeling_repeat_max``,
+  ``cross_chapter_repeats``).
+- ``avoid_patterns``: extra review checks, ``name: {pattern, max_per_1k}``.
+- ``voice_sample`` (narration example for every scene prompt) and
+  ``interiority`` (``light`` / ``medium`` / ``heavy``).
+- ``sampling.plan`` / ``sampling.json``: sampling for planning calls and
+  for critique and ledger calls; ``sampling.dry_multiplier`` for drafting.
 - ``tts``: emotion labelling and the emotion voice bank (``label_emotions``,
   ``emotions``, ``narration_emotions``, ``candidates_per_emotion``,
-  ``identity_threshold``, ``low_intensity``, ``emotion_pauses``).
+  ``identity_threshold``, ``low_intensity``, ``emotion_pauses``,
+  ``whisper_gain_db``, ``shout_gain_db``).
+- ``trial``: ``chapters`` (0 = off) and ``audio``: write (and voice) only
+  book 1's first chapters, then stop; a later run continues from there.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -73,6 +84,9 @@ DEFAULT_REVIEW: Dict[str, Any] = {
     "min_scene_dialogue": 0.20,
     "filter_max_per_1k": 3.0,
     "simile_max_per_1k": 2.5,
+    "thought_run_max": 3,
+    "feeling_repeat_max": 2,
+    "cross_chapter_repeats": True,
 }
 #: Defaults for the optional ``tts`` section.
 DEFAULT_TTS: Dict[str, Any] = {
@@ -83,7 +97,15 @@ DEFAULT_TTS: Dict[str, Any] = {
     "identity_threshold": 0.70,
     "low_intensity": "emotion",
     "emotion_pauses": True,
+    "whisper_gain_db": -4.0,
+    "shout_gain_db": 3.0,
 }
+#: Defaults for the optional ``trial`` section (0 chapters = no trial).
+DEFAULT_TRIAL: Dict[str, Any] = {"chapters": 0, "audio": True}
+#: Allowed ``interiority`` levels (empty = scene cards decide alone).
+INTERIORITY_LEVELS = ("light", "medium", "heavy")
+#: Longest ``voice_sample`` accepted, in words (it goes into every scene prompt).
+VOICE_SAMPLE_MAX_WORDS = 400
 
 
 #: Defaults for the optional prose-quality keys.
@@ -93,12 +115,18 @@ DEFAULT_SAMPLING: Dict[str, float] = {
     "temperature": 0.8,
     "min_p": 0.05,
     "repeat_penalty": 1.05,
+    "dry_multiplier": 0.0,
 }
+#: Defaults for ``sampling.plan`` (planning calls) and ``sampling.json``
+#: (short labelling, critique and ledger calls).
+DEFAULT_PLAN_SAMPLING: Dict[str, float] = {"temperature": 0.7, "min_p": 0.05}
+DEFAULT_JSON_SAMPLING: Dict[str, float] = {"temperature": 0.2}
 #: Allowed (inclusive) ranges for the ``sampling`` keys.
 _SAMPLING_RANGES: Dict[str, Tuple[float, float]] = {
     "temperature": (0.0, 2.0),
     "min_p": (0.0, 1.0),
     "repeat_penalty": (1.0, 2.0),
+    "dry_multiplier": (0.0, 5.0),
 }
 
 
@@ -131,6 +159,18 @@ class Config:
     draft_temperature: float = DEFAULT_SAMPLING["temperature"]
     draft_min_p: float = DEFAULT_SAMPLING["min_p"]
     draft_repeat_penalty: float = DEFAULT_SAMPLING["repeat_penalty"]
+    draft_dry_multiplier: float = DEFAULT_SAMPLING["dry_multiplier"]
+    plan_temperature: float = DEFAULT_PLAN_SAMPLING["temperature"]
+    plan_min_p: float = DEFAULT_PLAN_SAMPLING["min_p"]
+    json_temperature: float = DEFAULT_JSON_SAMPLING["temperature"]
+    # narration
+    voice_sample: str = ""
+    interiority: str = ""
+    # avoid_patterns: (name, regex, max per 1,000 words), checked in review
+    avoid_patterns: Tuple[Tuple[str, str, float], ...] = ()
+    # trial run: only the first N chapters of book 1 (0 = off)
+    trial_chapters: int = 0
+    trial_audio: bool = True
     # book_length (adaptive planning); book_target_words == 0 = fixed layout.
     book_target_words: int = 0
     book_words_overrides: Tuple[Tuple[int, int], ...] = ()
@@ -148,6 +188,9 @@ class Config:
     min_scene_dialogue: float = DEFAULT_REVIEW["min_scene_dialogue"]
     filter_max_per_1k: float = DEFAULT_REVIEW["filter_max_per_1k"]
     simile_max_per_1k: float = DEFAULT_REVIEW["simile_max_per_1k"]
+    thought_run_max: int = DEFAULT_REVIEW["thought_run_max"]
+    feeling_repeat_max: int = DEFAULT_REVIEW["feeling_repeat_max"]
+    cross_chapter_repeats: bool = DEFAULT_REVIEW["cross_chapter_repeats"]
     # tts
     label_emotions: bool = DEFAULT_TTS["label_emotions"]
     tts_emotions: Tuple[str, ...] = DEFAULT_EMOTIONS
@@ -156,6 +199,8 @@ class Config:
     identity_threshold: float = DEFAULT_TTS["identity_threshold"]
     low_intensity: str = DEFAULT_TTS["low_intensity"]
     emotion_pauses: bool = DEFAULT_TTS["emotion_pauses"]
+    whisper_gain_db: float = DEFAULT_TTS["whisper_gain_db"]
+    shout_gain_db: float = DEFAULT_TTS["shout_gain_db"]
 
     @classmethod
     def load(cls, path: str | Path) -> "Config":
@@ -261,21 +306,45 @@ class Config:
         sampling_raw = raw.get("sampling") or {}
         if not isinstance(sampling_raw, dict):
             raise ConfigError("config key 'sampling' must be a mapping")
+        sampling_raw = dict(sampling_raw)
+        plan_sampling = _sampling_group(
+            sampling_raw.pop("plan", None), "sampling.plan", DEFAULT_PLAN_SAMPLING
+        )
+        json_sampling = _sampling_group(
+            sampling_raw.pop("json", None), "sampling.json", DEFAULT_JSON_SAMPLING
+        )
         unknown = sorted(set(sampling_raw) - set(DEFAULT_SAMPLING))
         if unknown:
             raise ConfigError(
                 f"unknown sampling key(s): {', '.join(unknown)}; allowed: "
-                + ", ".join(DEFAULT_SAMPLING)
+                + ", ".join(list(DEFAULT_SAMPLING) + ["plan", "json"])
             )
-        sampling = dict(DEFAULT_SAMPLING)
-        for key, value in sampling_raw.items():
-            low, high = _SAMPLING_RANGES[key]
-            if not _is_number(value) or not low <= value <= high:
-                raise ConfigError(
-                    f"config key 'sampling.{key}' must be a number between "
-                    f"{low} and {high}, got {value!r}"
-                )
-            sampling[key] = float(value)
+        sampling = _sampling_group(sampling_raw, "sampling", DEFAULT_SAMPLING)
+
+        voice_sample = raw.get("voice_sample") or ""
+        if not isinstance(voice_sample, str):
+            raise ConfigError("config key 'voice_sample' must be text")
+        voice_sample = voice_sample.strip()
+        if len(voice_sample.split()) > VOICE_SAMPLE_MAX_WORDS:
+            raise ConfigError(
+                f"config key 'voice_sample' is {len(voice_sample.split())} words; "
+                f"keep it under {VOICE_SAMPLE_MAX_WORDS} (it goes into every scene prompt)"
+            )
+
+        interiority = raw.get("interiority") or ""
+        if not isinstance(interiority, str) or (
+            interiority and interiority.strip().lower() not in INTERIORITY_LEVELS
+        ):
+            raise ConfigError(
+                "config key 'interiority' must be one of: " + ", ".join(INTERIORITY_LEVELS)
+            )
+        interiority = interiority.strip().lower()
+
+        avoid_patterns = _parse_avoid_patterns(raw.get("avoid_patterns"))
+
+        trial = _section(raw, "trial", DEFAULT_TRIAL)
+        trial_chapters = _int(trial, "chapters", "trial.chapters", 0, 99)
+        trial_audio = _flag(trial, "trial.audio", "audio")
 
         planning = _section(raw, "planning", {"outline_review": True})
         outline_review = _flag(planning, "planning.outline_review")
@@ -326,6 +395,15 @@ class Config:
             draft_temperature=sampling["temperature"],
             draft_min_p=sampling["min_p"],
             draft_repeat_penalty=sampling["repeat_penalty"],
+            draft_dry_multiplier=sampling["dry_multiplier"],
+            plan_temperature=plan_sampling["temperature"],
+            plan_min_p=plan_sampling["min_p"],
+            json_temperature=json_sampling["temperature"],
+            voice_sample=voice_sample,
+            interiority=interiority,
+            avoid_patterns=avoid_patterns,
+            trial_chapters=trial_chapters,
+            trial_audio=trial_audio,
             outline_review=outline_review,
             review_enabled=_flag(review, "review.enabled", "enabled"),
             max_revisions=_int(review, "max_revisions", "review.max_revisions", 0, 5),
@@ -333,6 +411,9 @@ class Config:
             min_scene_dialogue=_float(review, "min_scene_dialogue", "review.min_scene_dialogue", 0.0, 0.9),
             filter_max_per_1k=_float(review, "filter_max_per_1k", "review.filter_max_per_1k", 0.0, 100.0),
             simile_max_per_1k=_float(review, "simile_max_per_1k", "review.simile_max_per_1k", 0.0, 100.0),
+            thought_run_max=_int(review, "thought_run_max", "review.thought_run_max", 0, 20),
+            feeling_repeat_max=_int(review, "feeling_repeat_max", "review.feeling_repeat_max", 0, 20),
+            cross_chapter_repeats=_flag(review, "review.cross_chapter_repeats", "cross_chapter_repeats"),
             label_emotions=_flag(tts, "tts.label_emotions", "label_emotions"),
             tts_emotions=emotions,
             narration_emotions=narration_emotions,
@@ -340,8 +421,15 @@ class Config:
             identity_threshold=_float(tts, "identity_threshold", "tts.identity_threshold", 0.0, 1.0),
             low_intensity=tts["low_intensity"],
             emotion_pauses=_flag(tts, "tts.emotion_pauses", "emotion_pauses"),
+            whisper_gain_db=_float(tts, "whisper_gain_db", "tts.whisper_gain_db", -20.0, 0.0),
+            shout_gain_db=_float(tts, "shout_gain_db", "tts.shout_gain_db", 0.0, 12.0),
             **length_fields,
         )
+
+    @property
+    def trial_active(self) -> bool:
+        """True when ``trial.chapters`` limits the run to book 1's first chapters."""
+        return self.trial_chapters > 0
 
     @property
     def adaptive_planning(self) -> bool:
@@ -369,7 +457,22 @@ class Config:
             "temperature": data.pop("draft_temperature"),
             "min_p": data.pop("draft_min_p"),
             "repeat_penalty": data.pop("draft_repeat_penalty"),
+            "dry_multiplier": data.pop("draft_dry_multiplier"),
+            "plan": {"temperature": data.pop("plan_temperature"), "min_p": data.pop("plan_min_p")},
+            "json": {"temperature": data.pop("json_temperature")},
         }
+        data["avoid_patterns"] = {
+            name: {"pattern": pattern, "max_per_1k": limit}
+            for name, pattern, limit in data.pop("avoid_patterns")
+        } or None
+        if data["avoid_patterns"] is None:
+            data.pop("avoid_patterns")
+        trial = {"chapters": data.pop("trial_chapters"), "audio": data.pop("trial_audio")}
+        if self.trial_active:
+            data["trial"] = trial
+        for key in ("voice_sample", "interiority"):
+            if not data[key]:
+                data.pop(key)
         length_keys = (
             "book_target_words", "book_words_overrides", "min_chapters",
             "max_chapters", "chapter_words_min", "chapter_words_max",
@@ -396,6 +499,9 @@ class Config:
             "min_scene_dialogue": data.pop("min_scene_dialogue"),
             "filter_max_per_1k": data.pop("filter_max_per_1k"),
             "simile_max_per_1k": data.pop("simile_max_per_1k"),
+            "thought_run_max": data.pop("thought_run_max"),
+            "feeling_repeat_max": data.pop("feeling_repeat_max"),
+            "cross_chapter_repeats": data.pop("cross_chapter_repeats"),
         }
         data["tts"] = {
             "label_emotions": data.pop("label_emotions"),
@@ -405,6 +511,8 @@ class Config:
             "identity_threshold": data.pop("identity_threshold"),
             "low_intensity": data.pop("low_intensity"),
             "emotion_pauses": data.pop("emotion_pauses"),
+            "whisper_gain_db": data.pop("whisper_gain_db"),
+            "shout_gain_db": data.pop("shout_gain_db"),
         }
         return data
 
@@ -500,6 +608,58 @@ def _positive_int(value: Any, label: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise ConfigError(f"config key {label!r} must be a positive integer, got {value!r}")
     return value
+
+
+def _sampling_group(value: Any, label: str, defaults: Dict[str, float]) -> Dict[str, float]:
+    """Validate one sampling mapping against *defaults* and the allowed ranges."""
+    if value is None:
+        value = {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"config key {label!r} must be a mapping")
+    unknown = sorted(set(value) - set(defaults))
+    if unknown:
+        raise ConfigError(
+            f"unknown {label} key(s): {', '.join(unknown)}; allowed: " + ", ".join(defaults)
+        )
+    merged = dict(defaults)
+    for key, raw_value in value.items():
+        low, high = _SAMPLING_RANGES[key]
+        if not _is_number(raw_value) or not low <= raw_value <= high:
+            raise ConfigError(
+                f"config key '{label}.{key}' must be a number between "
+                f"{low} and {high}, got {raw_value!r}"
+            )
+        merged[key] = float(raw_value)
+    return merged
+
+
+def _parse_avoid_patterns(value: Any) -> Tuple[Tuple[str, str, float], ...]:
+    """Validate ``avoid_patterns``: ``name: {pattern: <regex>, max_per_1k: <number>}``.
+
+    Patterns are matched case-insensitively against narration. A name of
+    ``filter_words`` or ``similes`` replaces the built-in check of that name.
+    """
+    if value is None:
+        return ()
+    if not isinstance(value, dict):
+        raise ConfigError("config key 'avoid_patterns' must map names to {pattern, max_per_1k}")
+    patterns = []
+    for name, spec in value.items():
+        label = f"avoid_patterns.{name}"
+        if not isinstance(spec, dict) or set(spec) - {"pattern", "max_per_1k"}:
+            raise ConfigError(f"config key {label!r} must be a mapping with pattern and max_per_1k")
+        pattern = spec.get("pattern")
+        if not isinstance(pattern, str) or not pattern.strip():
+            raise ConfigError(f"config key '{label}.pattern' must be a regular expression")
+        try:
+            re.compile(pattern, re.IGNORECASE)
+        except re.error as exc:
+            raise ConfigError(f"config key '{label}.pattern' is not a valid regex: {exc}") from None
+        limit = spec.get("max_per_1k", 1.0)
+        if not _is_number(limit) or not 0.0 <= limit <= 100.0:
+            raise ConfigError(f"config key '{label}.max_per_1k' must be a number between 0 and 100")
+        patterns.append((str(name), pattern, float(limit)))
+    return tuple(patterns)
 
 
 def chapter_count_range(

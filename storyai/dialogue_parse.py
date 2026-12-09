@@ -311,6 +311,8 @@ def parse_prose(prose: str, cast: CastIndex) -> ParseResult:
                 )
                 block["speaker"] = tag
             elif tag is not None:
+                if block["speaker"] is None:
+                    notes.append(f"no marker, prose tag gives {tag!r}: {block['text'][:40]!r}")
                 block["speaker"] = tag
         # Gaps left after tags: a paragraph's other quote, or its one actor.
         for position, (index, block, label) in enumerate(para_blocks):
@@ -323,6 +325,7 @@ def parse_prose(prose: str, cast: CastIndex) -> ParseResult:
                     if b["kind"] == "dialogue" and b["speaker"] is not None
                 }
                 if len(known) == 1:
+                    # The documented convention, not a guess: no note.
                     block["speaker"] = next(iter(known))
             if block["speaker"] is None:
                 actor = _actor_speaker(paragraph_narration, cast)
@@ -330,6 +333,9 @@ def parse_prose(prose: str, cast: CastIndex) -> ParseResult:
                     1 for _, b, _ in para_blocks if b["kind"] == "dialogue"
                 ) == 1:
                     block["speaker"] = actor
+                    notes.append(
+                        f"no marker, the paragraph's only actor {actor!r}: {block['text'][:40]!r}"
+                    )
         for index, block, _ in para_blocks:
             if block["kind"] == "dialogue" and block["speaker"] is None:
                 unresolved.append(index)
@@ -361,6 +367,9 @@ def resolve_unresolved(result: ParseResult, labels: Dict[int, str], cast: CastIn
         speaker = cast.resolve(label) if isinstance(label, str) else None
         if speaker is not None:
             result.blocks[index]["speaker"] = speaker
+            result.notes.append(
+                f"labeller chose {speaker!r}: {result.blocks[index]['text'][:40]!r}"
+            )
         else:
             block = result.blocks[index]
             result.notes.append(f"no speaker found, narrator reads: {block['text'][:40]!r}")

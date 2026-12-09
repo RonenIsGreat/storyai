@@ -13,6 +13,7 @@ be imported and tested without the native runtime installed.
 
 from __future__ import annotations
 
+import inspect
 import gc
 import json
 import math
@@ -206,6 +207,37 @@ class LLMClient:
             raise LLMError(f"Could not load GGUF model {self.model_path}: {exc}") from exc
         return self._model
 
+    _warned_unsupported: set = set()
+
+    @classmethod
+    def _supported_sampling(cls, model: Any, sampling: Dict[str, float]) -> Dict[str, float]:
+        """Drop sampling keys the installed llama-cpp-python does not accept.
+
+        ``min_p`` and ``repeat_penalty`` are long supported; newer samplers
+        such as DRY depend on the version. Unsupported keys are dropped with
+        a one-time warning instead of failing the call.
+        """
+        optional = {"dry_multiplier"}
+        if not optional & set(sampling):
+            return sampling
+        try:
+            params = inspect.signature(model.create_chat_completion).parameters
+            accepts_any = any(p.kind is p.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            return {k: v for k, v in sampling.items() if k not in optional}
+        kept = {}
+        for key, value in sampling.items():
+            if key in optional and key not in params and not accepts_any:
+                if key not in cls._warned_unsupported:
+                    cls._warned_unsupported.add(key)
+                    print(
+                        f"warning: this llama-cpp-python does not support {key}; "
+                        "it is ignored (update llama-cpp-python to use it)"
+                    )
+                continue
+            kept[key] = value
+        return kept
+
     def close(self) -> None:
         """Release the model and its GPU allocations so Qwen3-TTS can run."""
         model, self._model = self._model, None
@@ -227,12 +259,15 @@ class LLMClient:
         temperature: float = 0.8,
         min_p: Optional[float] = None,
         repeat_penalty: Optional[float] = None,
+        dry_multiplier: Optional[float] = None,
     ) -> str:
         """Send one chat completion and return the content string.
 
         *min_p* and *repeat_penalty* are optional llama.cpp sampling
         controls; when ``None`` they are not sent, so the runtime's own
-        defaults apply. Retries with exponential backoff on transient
+        defaults apply. *dry_multiplier* turns on llama.cpp's DRY
+        repetition sampler; it is sent only when the installed
+        llama-cpp-python accepts it (otherwise a one-time warning). Retries with exponential backoff on transient
         5xx-like runtime errors; other failures raise :class:`LLMError`
         immediately.
         """
@@ -241,6 +276,8 @@ class LLMClient:
             sampling["min_p"] = min_p
         if repeat_penalty is not None:
             sampling["repeat_penalty"] = repeat_penalty
+        if dry_multiplier:
+            sampling["dry_multiplier"] = dry_multiplier
         messages: List[Dict[str, str]] = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -277,7 +314,7 @@ class LLMClient:
                             messages=messages,
                             max_tokens=request_tokens,
                             temperature=temperature,
-                            **sampling,
+                            **self._supported_sampling(model, sampling),
                         )
                     choice = (
                         response["choices"][0]
@@ -380,6 +417,7 @@ class LLMClient:
         schema_validator: Optional[Callable[[Any], None]] = None,
         max_tokens: int = 2048,
         temperature: float = 0.2,
+        min_p: Optional[float] = None,
     ) -> Any:
         """Ask the model for a JSON object and return the parsed result.
 
@@ -406,6 +444,7 @@ class LLMClient:
                 system=system,
                 max_tokens=current_max_tokens,
                 temperature=temperature,
+                min_p=min_p,
             )
             try:
                 if not isinstance(raw, str):

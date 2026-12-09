@@ -5,8 +5,9 @@
 # Required keys: premise, genre, tone, audience, num_books, pov,
 # llm_model_path, and either `book_length` (the planner sizes each book)
 # or the fixed layout `chapters_per_book` + `words_per_chapter`.
-# Optional: `avoid_phrases`, `tense`, `dialogue_share`, `sampling`,
-# `planning`, `review`, `tts` (see README.md).
+# Optional: `avoid_phrases`, `avoid_patterns`, `tense`, `dialogue_share`,
+# `voice_sample`, `interiority`, `sampling`, `planning`, `review`, `tts`,
+# `trial` (see README.md).
 #
 # Per-book finalization: after each book is voiced, its chapter MP3s
 # are moved to `final/<book-title>/` and the book's work tree under
@@ -56,6 +57,14 @@ tone: >-
 audience: adult readers of LitRPG and progression fantasy who enjoy irreverent,
   edgy humor, bizarre situations, and clear, accessible prose
 num_books: 3
+# Trial run: plan book 1, then write (and voice) only its first N chapters
+# and stop, so you can read, listen and run `python -m storyai.metrics`.
+# To continue, raise `chapters`, or delete this section (or `run --full`)
+# for the whole series: everything already written or voiced is reused.
+# `audio: false` stops after writing; voice them later with `audio`.
+trial:
+  chapters: 3
+  audio: true
 # The planner picks how many chapters each book has and how long each one
 # is (fights short, set pieces longer), so the book adds up to its budget.
 book_length:
@@ -82,6 +91,31 @@ pov: >-
   Use quotation marks ONLY for words spoken out loud. Never report another
   character's private thoughts or events Daniel cannot perceive.
 tense: past tense
+# How much inner thought scene plans allow: light | medium | heavy.
+# light: almost all scenes low, sequels medium, never a long reflection.
+interiority: light
+# A short sample of the narration voice, put into every scene prompt
+# (a 12B model copies an example better than it follows rules). DRAFT:
+# rewrite it until it sounds exactly like Daniel. Keep it under 250 words.
+voice_sample: |
+  The floor was cold. That was the first bad sign. The second was the blue
+  box floating over my face.
+  WELCOME, PLAYER. YOU HAVE BEEN SELECTED.
+  "Selected for what?" I said. Nobody answered. Typical.
+  I sat up. My back cracked. There were maybe twenty of us in a stone room.
+  A guy in a suit was crying. A woman in gym clothes was already doing
+  lunges, which seemed optimistic.
+  "Okay," I said. "Who's in charge?"
+  "Not you," the gym woman said.
+  "Thanks. Great start."
+  The box flashed again. CLASS ASSIGNED: UNREGISTERED.
+  I tapped it, because I work in an office and that's what we do with error
+  messages. Nothing happened. I tapped it harder.
+  "It's not a microwave," the gym woman said.
+  "Everything's a microwave if you're desperate enough."
+  The door at the end of the room ground open. Something on the other side
+  laughed. Not a nice laugh. A laugh with teeth.
+  I stood up anyway. Somebody had to go first, and the crying guy was busy.
 # Target share of words spoken out loud (book average, 0-1). Used in the
 # scene prompt and by `python -m storyai.metrics`.
 dialogue_share: 0.35
@@ -91,6 +125,9 @@ sampling:
   temperature: 0.8
   min_p: 0.05
   repeat_penalty: 1.05
+  dry_multiplier: 0.0   # >0 turns on DRY (if your llama-cpp-python supports it)
+  plan: {temperature: 0.7, min_p: 0.05}   # bible, arc, book plan, outlines, scene plans
+  json: {temperature: 0.2}                # critiques and ledger updates
 planning:
   outline_review: true      # an editor pass critiques and revises each outline
 # Each scene is checked (banned phrases, filter words, similes, dialogue share,
@@ -103,6 +140,13 @@ review:
   min_scene_dialogue: 0.20  # flag action scenes below this; quiet scenes are exempt
   filter_max_per_1k: 3.0    # "I felt / I saw / I realized" per 1000 words
   simile_max_per_1k: 2.5    # "like a" per 1000 words
+  thought_run_max: 3        # flag more thought sentences in a row than this (0 = off)
+  feeling_repeat_max: 2     # flag a feeling word used more often in a scene (0 = off)
+  cross_chapter_repeats: true  # flag 4-word phrases already used in earlier chapters
+# Extra review checks: regex (case-insensitive, on narration) and a limit per
+# 1000 words. The names filter_words and similes replace the built-in checks.
+avoid_patterns:
+  i_wanted: {pattern: '\bI wanted\b', max_per_1k: 1.0}
 # Every line gets an emotion and intensity; each character gets a reference
 # clip per emotion that is checked to still sound like them.
 tts:
@@ -113,6 +157,8 @@ tts:
   identity_threshold: 0.70
   low_intensity: emotion    # emotion | neutral
   emotion_pauses: true
+  whisper_gain_db: -4.0     # whispered lines a little quieter
+  shout_gain_db: 3.0        # shouted lines a little louder
 llm_model_path: "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf"
 llm_context_size: 12288
 llm_gpu_layers: -1

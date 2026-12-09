@@ -34,14 +34,28 @@ run-state file, so **resume = re-scan of completed artifacts**.
      before every spoken line (`[Sarah] "Move," she said.`) → markers parsed
      in code into speaker-tagged blocks (unmarked lines: the prose's own
      dialogue tags, then a small labelling call, then the narrator) →
-     scene review and at most `review.max_revisions` revisions → an
+     scene review (banned phrases and their variants, `avoid_patterns`,
+     dialogue share, runs of thought sentences, repeated feelings, phrases
+     repeated within the scene or from earlier chapters, length, plus an
+     editor prompt) and at most `review.max_revisions` revisions → an
      emotion and intensity for every line → chapter Markdown and TTS
      script (`scripts/chapter_NN.script.json`) rendered from the same
      blocks (`chapters/chapter_NN.blocks.json`, which also keeps each
      scene's marked-up prose and review notes) → chapter summary → the
      chapter is folded into the continuity ledger (`ledger_chNN.json`:
      locations, knowledge, injuries, items, relationships, open threads,
-     jokes and images already used) before the next chapter is planned.
+     jokes and images already used, each character's current state, clues
+     revealed and set-ups still waiting for a payoff) before the next
+     chapter is planned. Each character's current state is added to their
+     card in the scene prompt.
+   - The arc lists **set-ups** each book plants and the later book where
+     each pays off; book plans and outlines are told what to plant and
+     what is due, the outline editor checks it, and the last book must
+     resolve everything.
+   - Every guess about who speaks an unmarked line (a dialogue tag, the
+     paragraph's only actor, the labelling call, the narrator default), and
+     every marker a dialogue tag overrode, is written to
+     `output/progress.log` as an `event=speaker` line.
 2. **Audio phase** — StoryAI releases the GGUF before loading Qwen3-TTS,
    so the models do not share GPU memory. Flow: TTS script → per-line audio →
    per-chapter loudness-normalized MP3 via `ffmpeg` (subprocess; no
@@ -62,7 +76,13 @@ the neutral clip, so a character never drifts into a different voice.
 Each line is cloned from the clip for its speaker and emotion. Pauses
 shorten in heated exchanges and lengthen after sad lines, and a line whose
 audio length is far off its text is regenerated once from the neutral
-clip. `python -m storyai.main voices` renders every character in every
+clip. Scene changes get a 0.9 s pause, new paragraphs 0.55 s and lines
+within a paragraph 0.3 s; with `tts.emotion_pauses` the shorter pauses
+shrink in heated exchanges and grow after sad lines. Whispered and
+shouted lines are made a little quieter or louder (`tts.whisper_gain_db`,
+`tts.shout_gain_db`). Emotion clips that fell back to neutral and
+regenerated lines are logged to `output/progress.log`.
+`python -m storyai.main voices` renders every character in every
 emotion to `output/series/voices/preview/` for an optional listen.
 
 ## Output layout
@@ -77,6 +97,8 @@ output/
     voices.json       # voice assignments for TTS
     voices/           # neutral clips + <character>/<emotion>.wav bank
     finalized_book_01.json  # per-book finalization receipt
+    book_01_summary.md      # kept by finalize: the next book is planned from it
+    book_01_ledger.json     # kept by finalize: the next book starts from it
   book_01/
     book_plan.json    # synopsis + acts (adaptive planning)
     outline_draft.json
@@ -133,20 +155,52 @@ Edit `storyai/config.yaml`:
 | `llm_gpu_layers`   | GPU layers (`-1` = all; `0` = CPU)         |
 | `avoid_phrases`    | *(optional)* style rules the writer avoids |
 | `tense`            | *(optional)* narrative tense (default `past tense`) |
+| `voice_sample`     | *(optional)* up to 400 words of the narration voice, put into every scene prompt as an example to match |
+| `interiority`      | *(optional)* `light`, `medium` or `heavy`: how much inner thought scene plans allow (`light` never allows a long reflection) |
+| `avoid_patterns`   | *(optional)* extra review checks: `name: {pattern: <regex>, max_per_1k: <n>}` on narration; `filter_words` / `similes` replace the built-in ones |
+| `trial`            | *(optional)* `chapters` (0 = off), `audio` (true): see *Trial runs* below |
 | `dialogue_share`   | *(optional)* target share of spoken words, 0–0.9 (default `0.35`) |
-| `sampling`         | *(optional)* scene drafting: `temperature` (0.8), `min_p` (0.05), `repeat_penalty` (1.05) |
+| `sampling`         | *(optional)* scene drafting: `temperature` (0.8), `min_p` (0.05), `repeat_penalty` (1.05), `dry_multiplier` (0 = off; used only if your llama-cpp-python supports DRY); `plan: {temperature: 0.7, min_p: 0.05}` for bible, arc, book plan, outlines and scene plans; `json: {temperature: 0.2}` for critiques and ledger updates |
 | `planning`         | *(optional)* `outline_review` (true): critique and revise each outline |
-| `review`           | *(optional)* `enabled` (true), `max_revisions` (1), `llm_critique` (true), `min_scene_dialogue` (0.20), `filter_max_per_1k` (3.0), `simile_max_per_1k` (2.5) |
-| `tts`              | *(optional)* `label_emotions` (true), `emotions`, `narration_emotions` (neutral, tense, amused), `candidates_per_emotion` (4), `identity_threshold` (0.70), `low_intensity` (`emotion` or `neutral`), `emotion_pauses` (true) |
+| `review`           | *(optional)* `enabled` (true), `max_revisions` (1), `llm_critique` (true), `min_scene_dialogue` (0.20), `filter_max_per_1k` (3.0), `simile_max_per_1k` (2.5), `thought_run_max` (3; 0 = off), `feeling_repeat_max` (2; 0 = off), `cross_chapter_repeats` (true) |
+| `tts`              | *(optional)* `label_emotions` (true), `emotions`, `narration_emotions` (neutral, tense, amused), `candidates_per_emotion` (4), `identity_threshold` (0.70), `low_intensity` (`emotion` or `neutral`), `emotion_pauses` (true), `whisper_gain_db` (-4), `shout_gain_db` (3) |
 
-The bible prompt also asks for each character's `aliases`, `personality`
-and `speech_style`; the scene writer gets these as character cards (the
-`voice_description` is only for TTS).
+The bible prompt also asks for each character's `aliases`, `personality`,
+`speech_style`, `want`, `need`, `secret` and `relationships`; the scene
+writer gets these as character cards (the `voice_description` is only for
+TTS).
+
+## Trial runs
+
+To check quality without waiting for a whole book, set `trial` in the
+config (or pass `run --chapters N`):
+
+```yaml
+trial:
+  chapters: 3     # write only the first 3 chapters of book 1
+  audio: true     # false = stop after writing
+```
+
+A trial plans the series and all of book 1 (book plan, outline, title:
+a handful of calls), then writes chapters 1..N one at a time, voices them
+if `audio` is true, and stops without summarizing or finalizing the book.
+It prints where the chapters and MP3s are and how to measure them. The
+dashboard shows each chapter's dialogue share, filter and simile rates,
+banned-phrase hits, thought runs, revisions and speaker guesses as soon as
+it is written.
+
+Continuing reuses everything already done (no LLM or TTS calls for it):
+
+- more chapters: raise `trial.chapters` or run `run --chapters 6`;
+- voice a writing-only trial: `python -m storyai.main audio` (it voices the
+  trial chapters);
+- the whole series: delete the `trial` section, or run `run --full`.
 
 ## Prose metrics
 
 Measure dialogue share, filter phrases (*I felt*, *I saw*…), similes,
-avoid-phrase hits and repeated phrases for any chapters, with no LLM calls:
+avoid-phrase hits (with variants), `avoid_patterns`, runs of thought
+sentences and repeated phrases for any chapters, with no LLM calls:
 
 ```
 python -m storyai.metrics output/book_01/chapters --config storyai/config.yaml
@@ -205,6 +259,11 @@ Global flag (accepted before the subcommand):
 Subcommands:
 
 - `run` — run the full pipeline (writing + audio).
+  - `--chapters N` — trial run: plan book 1, write and voice only its
+    first N chapters (overrides `trial.chapters`).
+  - `--no-audio` — trial run: stop after writing.
+  - `--full` — ignore the config's `trial` section and run the whole
+    series.
   - `--export {m4b,mp3}` — legacy, no effect (the combined audiobook
     file was removed; the per-chapter MP3s in `final/<title>/` are the
     final product).
@@ -213,7 +272,9 @@ Subcommands:
   - `--book N` — book number (default: 1).
   - `--chapter N` — chapter number (default: 1).
 - `status` — show step status (done/pending per pipeline step).
-- `audio` — run only the audio phase (no LLM calls).
+- `audio` — run only the audio phase (no LLM calls). With a `trial`
+  section it voices the trial chapters of book 1.
+  - `--chapters N` — voice only the first N chapters of book 1.
   - `--export {m4b,mp3}` — legacy, no effect (the combined audiobook
     file was removed; the per-chapter MP3s in `final/<title>/` are the
     final product).

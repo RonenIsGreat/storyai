@@ -69,6 +69,10 @@ _STEP_TEMPLATES: Dict[Tuple[str, str], str] = {
     ("write", "ledger"): "book_{book:02d}/ledger.json",
     ("write", "ledger_ch"): "book_{book:02d}/ledger_ch{chapter:02d}.json",
     ("audio", "finalized"): "series/finalized_book_{book:02d}.json",
+    # Copies kept by finalize, so the next book still sees them after the
+    # book's work tree is deleted.
+    ("series", "book_summary"): "series/book_{book:02d}_summary.md",
+    ("series", "ledger"): "series/book_{book:02d}_ledger.json",
 }
 
 

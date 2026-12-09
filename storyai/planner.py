@@ -135,6 +135,17 @@ def validate_arc(obj: Any, num_books: int) -> None:
             value = entry.get(key)
             if value is not None and not isinstance(value, (str, list)):
                 raise ValueError(f"books[{index}].{key} must be a list of strings")
+        setups = entry.get("setups")
+        if setups is not None:
+            if not isinstance(setups, list):
+                raise ValueError(f"books[{index}].setups must be a list")
+            for number, setup in enumerate(setups):
+                if isinstance(setup, str) and setup.strip():
+                    continue
+                if not isinstance(setup, dict) or not str(setup.get("setup", "")).strip():
+                    raise ValueError(
+                        f"books[{index}].setups[{number}] must be an object with a non-empty 'setup'"
+                    )
 
 
 def _is_valid_chapter_number(value: Any) -> bool:
@@ -343,6 +354,10 @@ class Planner:
     # Helpers
     # ------------------------------------------------------------------
 
+    def _plan_sampling(self) -> Dict[str, float]:
+        """Sampling for creative planning calls (``sampling.plan``)."""
+        return {"temperature": self.config.plan_temperature, "min_p": self.config.plan_min_p}
+
     def _read_artifact(self, phase: str, book: int, chapter: int, step: str) -> Any:
         """Load an existing JSON artifact (used by the is_done guards)."""
         path = self.state.step_path(phase, book, chapter, step)
@@ -413,12 +428,17 @@ Also give each character, where it fits:
   - "aliases": a list of other names, nicknames or short forms the story uses for them (for example a first name alone)
   - "personality": 2-3 concrete traits and how they show in behaviour
   - "speech_style": how they talk on the page (word choice, sentence length, verbal habits), separate from the audio voice
-  - "wants", "fears", "arc", "age", "appearance"
+  - "want": what they are after in the story (a concrete goal)
+  - "need": what they actually need, which they may not see (the lesson or change behind their arc)
+  - "secret": something they hide from the others, if anything
+  - "relationships": a short object mapping other characters' names to how this character sees them
+  - "fears", "arc", "age", "appearance"
 Include enough supporting characters (allies, rivals, a face for the antagonist side) for scenes to have someone to talk to and clash with."""
         )
 
         bible = self.llm.complete_json(
-            prompt, system=_PLANNER_SYSTEM, schema_validator=validate_bible
+            prompt, system=_PLANNER_SYSTEM, schema_validator=validate_bible,
+            **self._plan_sampling(),
         )
         self._finish_step("plan", 0, 0, "bible", bible)
         return bible
@@ -458,13 +478,15 @@ Each entry is a JSON object with:
 - "change": one paragraph - what permanently changes by the end of the book (character, world or stakes)
 - "reveals": a list of 2-5 concrete clues or answers the reader learns in this book
 - "withheld": a list of 1-3 questions this book deliberately leaves open for later books
-The books must build on each other: each book's change sets up the next book's goal."""
+- "setups": a list of 0-3 set-ups planted in this book that pay off in a LATER book: {{"setup": "what is planted (an object, a promise, a hint)", "payoff": "how it pays off", "pays_off_in": <later book number>}}. The last book plants none.
+The books must build on each other: each book's change sets up the next book's goal. Every set-up must pay off by the last book."""
         )
 
         payload = self.llm.complete_json(
             prompt,
             system=_PLANNER_SYSTEM,
             schema_validator=lambda obj: validate_arc(obj, num_books),
+            **self._plan_sampling(),
         )
         books = payload["books"]
         self._finish_step("plan", 0, 0, "arc", books)
@@ -539,6 +561,7 @@ Each chapter object MUST have:
             system=_PLANNER_SYSTEM,
             schema_validator=lambda obj: validate_outline(obj, chapters_per_book),
             max_tokens=6144,
+            **self._plan_sampling(),
         )
         self._finish_step("plan", book_num, 0, "outline", outline)
         return outline
@@ -594,6 +617,7 @@ It will be spoken aloud by the narrator, so it must sound good out loud."""
             prompt,
             system=_PLANNER_SYSTEM,
             schema_validator=validate_title,
+            **self._plan_sampling(),
         )
         title = payload["title"]
         self._finish_step("plan", book_num, 0, "title", {"title": title})
@@ -603,8 +627,7 @@ It will be spoken aloud by the narrator, so it must sound good out loud."""
     # Adaptive planning (config ``book_length``)
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _arc_block(arc_entry: Dict[str, Any]) -> str:
+    def _arc_block(self, arc_entry: Dict[str, Any], book_num: Optional[int] = None) -> str:
         lines = [
             f"Goal: {arc_entry.get('goal', '')}",
             f"Climax: {arc_entry.get('climax', '')}",
@@ -614,7 +637,40 @@ It will be spoken aloud by the narrator, so it must sound good out loud."""
             value = arc_entry.get(key)
             if value:
                 lines.append(f"{label}: {_text(value, 600)}")
+        planted = [_setup_text(s) for s in arc_entry.get("setups") or [] if _setup_text(s)]
+        if planted:
+            lines.append("Plant in this book (pays off later): " + "; ".join(planted))
+        if book_num is not None:
+            due = self._payoffs_due(book_num)
+            if due:
+                lines.append("Pay off in this book (planted earlier): " + "; ".join(due))
+            if book_num == self.config.num_books:
+                lines.append("This is the last book: every open set-up and question must be resolved.")
         return "\n".join(lines)
+
+    def _payoffs_due(self, book_num: int) -> List[str]:
+        """Set-ups from earlier books' arc entries that pay off in *book_num*."""
+        if not self.state.is_done("plan", 0, 0, "arc"):
+            return []
+        try:
+            arc = self._read_artifact("plan", 0, 0, "arc")
+        except (OSError, json.JSONDecodeError):
+            return []
+        due = []
+        for index, entry in enumerate(arc if isinstance(arc, list) else [], start=1):
+            if index >= book_num or not isinstance(entry, dict):
+                continue
+            for setup in entry.get("setups") or []:
+                if not isinstance(setup, dict):
+                    continue
+                target = setup.get("pays_off_in")
+                try:
+                    target = int(target)
+                except (TypeError, ValueError):
+                    target = self.config.num_books  # unspecified: by the end
+                if target == book_num:
+                    due.append(_setup_text(setup, with_payoff=True) + f" (planted in book {index})")
+        return due
 
     def _continuity_block(
         self,
@@ -655,7 +711,7 @@ It will be spoken aloud by the narrator, so it must sound good out loud."""
             + "\n\nSeries bible:\n"
             + compact_bible(self._load_bible())
             + "\n\nArc for this book:\n"
-            + self._arc_block(arc_entry)
+            + self._arc_block(arc_entry, book_num)
             + self._continuity_block(prior_book_summary, final_ledger)
             + """
 
@@ -664,10 +720,12 @@ Respond with a JSON object:
 - "synopsis": 250-400 words telling the whole book from start to end, built on cause and effect ("because... so..."), not "and then".
 - "acts": the book's structure in order, at least these: Hook, Inciting incident, First turning point, Midpoint, Dark moment, Climax, Resolution. Each act is {"name": "...", "summary": "2-3 concrete sentences: who does what, what goes wrong, what changes"}.
 - "reveals": the clues or answers revealed in this book and roughly where (for example "Midpoint: the admins are watching Daniel's feed").
+- "setups": where each set-up the arc lists for this book is planted, and where each payoff due in this book lands (empty list if none).
 - "subplots": 1-3 short subplots (a relationship, a rivalry, a running problem) that weave through the book."""
         )
         plan = self.llm.complete_json(
-            prompt, system=_PLANNER_SYSTEM, schema_validator=validate_book_plan, max_tokens=3072
+            prompt, system=_PLANNER_SYSTEM, schema_validator=validate_book_plan, max_tokens=3072,
+            **self._plan_sampling(),
         )
         self._finish_step("plan", book_num, 0, "book_plan", plan)
         return plan
@@ -746,7 +804,7 @@ Rules: every chapter must change something; connect chapters by cause and effect
             + "\n\nSeries bible:\n"
             + compact_bible(self._load_bible())
             + "\n\nArc for this book:\n"
-            + self._arc_block(arc_entry)
+            + self._arc_block(arc_entry, book_num)
             + "\n\nBook plan:\n"
             + json.dumps(book_plan, ensure_ascii=False)
             + self._continuity_block(prior_book_summary, final_ledger)
@@ -766,6 +824,7 @@ Rules: every chapter must change something; connect chapters by cause and effect
                 system=_PLANNER_SYSTEM,
                 schema_validator=self._outline_validator(book_num),
                 max_tokens=6144,
+                **self._plan_sampling(),
             )
             draft = self._finalize_outline(book_num, draft)
             self._finish_step("plan", book_num, 0, "outline_draft", draft)
@@ -785,6 +844,7 @@ List at most 8 concrete problems, each naming the chapter numbers involved, for 
 - weak cause and effect between chapters
 - three or more chapters of the same type in a row, or chapter lengths that don't fit their content
 - a reveal from the plan that is missing or misplaced; a subplot that disappears
+- a set-up the arc says to plant or pay off in this book that never happens
 - an ending (climax, resolution) that is rushed or unearned
 Return {"issues": []} if the outline is already strong."""
             )
@@ -793,6 +853,7 @@ Return {"issues": []} if the outline is already strong."""
                 system=_PLANNER_SYSTEM,
                 schema_validator=_validate_issues,
                 max_tokens=1536,
+                temperature=self.config.json_temperature,
             )
             issues = [i.strip() for i in critique["issues"] if isinstance(i, str) and i.strip()]
             if issues:
@@ -817,11 +878,26 @@ Return {"issues": []} if the outline is already strong."""
                     system=_PLANNER_SYSTEM,
                     schema_validator=self._outline_validator(book_num),
                     max_tokens=6144,
+                    **self._plan_sampling(),
                 )
                 outline = self._finalize_outline(book_num, revised)
                 outline["review_issues"] = issues[:8]
         self._finish_step("plan", book_num, 0, "outline", outline)
         return outline
+
+
+def _setup_text(setup: Any, with_payoff: bool = False) -> str:
+    """One line for an arc set-up (a string or ``{setup, payoff, pays_off_in}``)."""
+    if isinstance(setup, str):
+        return setup.strip()
+    if not isinstance(setup, dict):
+        return ""
+    text = str(setup.get("setup", "")).strip()
+    payoff = str(setup.get("payoff", "")).strip()
+    if with_payoff and payoff:
+        return f"{text} -> {payoff}"
+    target = setup.get("pays_off_in")
+    return f"{text} (pays off in book {target})" if text and target else text
 
 
 def _validate_issues(obj: Any) -> None:
