@@ -306,18 +306,20 @@ def rebalance_targets(
 ) -> List[int]:
     """Targets for the chapters still to write, given *written* words so far.
 
-    *planned* holds the outline targets of the remaining chapters. While
-    ``written + sum(planned)`` stays within *tolerance* of the book budget
-    *total* the plan is kept; once the drift is larger, the remaining
-    targets are rescaled (proportions kept, each within ``low..high``) to
-    cover what is left of the budget.
+    *planned* holds the outline targets of the remaining chapters. Targets
+    only ever shrink: once ``written + sum(planned)`` runs more than
+    *tolerance* over the book budget *total*, the remaining targets are
+    scaled down (proportions kept, none below *low*) to what is left of
+    the budget. A book running short is left alone, because chapters may
+    end under target and raising later targets would invite padding.
     """
     planned = [int(t) for t in planned]
     if not planned or total <= 0:
         return planned
-    if abs(written + sum(planned) - total) <= tolerance * total:
+    if written + sum(planned) <= total * (1 + tolerance):
         return planned
-    return normalize_targets(planned, max(0, total - written), low, high)
+    scaled = normalize_targets(planned, max(0, total - written), low, high)
+    return [min(old, new) for old, new in zip(planned, scaled)]
 
 
 # ---------------------------------------------------------------------------

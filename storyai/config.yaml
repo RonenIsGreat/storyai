@@ -64,7 +64,7 @@ book_length:
     3: 85000          # the finale can run longer
   chapters: {min: 18, max: 32}
   chapter_words: {min: 1200, typical: 3000, max: 5000}
-  tolerance: 0.10   # allowed drift from the budget; beyond it, later chapters are retargeted
+  tolerance: 0.10   # allowed drift from the budget; running over it shortens later chapters
 pov: >-
   Strict first person, in Daniel Hayes's voice. Daniel tells the story as "I"
   and "me," like he is talking to a friend. He tells what happens and what he

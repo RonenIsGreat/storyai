@@ -268,13 +268,21 @@ def test_rebalance_targets_keeps_plan_within_tolerance():
     assert rebalance_targets([1000, 1000], 1250, 3000, 500, 1500, 0.10) == [1000, 1000]
 
 
-def test_rebalance_targets_rescales_after_drift():
-    # Chapter 1 ran short (400 of 1000): 2600 left for two chapters.
-    assert rebalance_targets([1000, 1000], 400, 3000, 500, 1500, 0.10) == [1300, 1300]
-    # Proportions are kept and limits respected.
+def test_rebalance_targets_never_raises_targets_when_short():
+    # Chapter 1 ran short (400 of 1000): the plan stays, no padding pressure.
+    assert rebalance_targets([1000, 1000], 400, 3000, 500, 1500, 0.10) == [1000, 1000]
+    assert rebalance_targets([1000, 1000], 0, 3000, 500, 1500, 0.10) == [1000, 1000]
+
+
+def test_rebalance_targets_shrinks_when_over_budget():
+    # Chapter 1 ran long (1800 of 1000): 1200 left for two chapters.
+    assert rebalance_targets([1000, 1000], 1800, 3000, 500, 1500, 0.10) == [600, 600]
+    # Proportions kept, never below the chapter minimum, never above the plan.
     result = rebalance_targets([600, 1200], 2000, 3000, 500, 1500, 0.10)
-    assert all(500 <= t <= 1500 for t in result)
     assert result == [500, 500]  # 1000 left, already at the floor
+    result = rebalance_targets([800, 1400], 1500, 3000, 500, 1500, 0.10)
+    assert all(500 <= new <= old for new, old in zip(result, [800, 1400]))
+    assert result[1] > result[0]
     # Nothing to rebalance.
     assert rebalance_targets([], 500, 3000, 500, 1500, 0.10) == []
 
@@ -282,11 +290,12 @@ def test_rebalance_targets_rescales_after_drift():
 def test_rebalance_outline_changes_only_remaining_chapters(tmp_path):
     config = Config.load(write_config(tmp_path))  # 3000 words, 500-1500, 10%
     outline = outline_of(3)  # 3 x 1000
-    # On budget: same object back.
+    # On budget, or short: same object back.
     assert main._rebalance_outline(config, outline, 1, 2, 1000) is outline
-    # Chapter 1 came in at 400 words: chapters 2-3 grow, chapter 1 untouched.
-    result = main._rebalance_outline(config, outline, 1, 2, 400)
-    assert [c["target_words"] for c in result["chapters"]] == [1000, 1300, 1300]
+    assert main._rebalance_outline(config, outline, 1, 2, 400) is outline
+    # Chapter 1 came in at 1800 words: chapters 2-3 shrink, chapter 1 untouched.
+    result = main._rebalance_outline(config, outline, 1, 2, 1800)
+    assert [c["target_words"] for c in result["chapters"]] == [1000, 600, 600]
     assert [c["target_words"] for c in outline["chapters"]] == [1000, 1000, 1000]
 
 
@@ -633,9 +642,8 @@ def test_adaptive_run_end_to_end(tmp_path, monkeypatch):
     # Chapter 2's scene plan was made after chapter 1's ledger fold.
     plan_prompts = llm.prompts("json", "Plan the scenes of chapter 2")
     assert "a rubber chicken" in plan_prompts[0]
-    # Chapter 1 came in far under its 1000 words, so the remaining chapters
-    # were rebalanced toward book 1's 3000-word budget (capped at 1500).
-    assert "add up to about 1500 words" in plan_prompts[0]
+    # Chapter 1 came in far under its 1000 words; later targets are not raised.
+    assert "add up to about 1000 words" in plan_prompts[0]
     assert "add up to about 1000 words" in llm.prompts("json", "Plan the scenes of chapter 1")[0]
     # Book 2 chapter 1 starts from book 1's final ledger.
     book2_fold = [p for p in llm.prompts("json", "Update the continuity ledger")][3]

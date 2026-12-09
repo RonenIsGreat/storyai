@@ -82,9 +82,9 @@ def _rebalance_outline(
     """Outline with chapters *chapter*.. retargeted after *written* words.
 
     Adaptive planning only. When the words already written plus the
-    remaining outline targets drift more than ``book_length.tolerance``
-    from the book budget, the remaining targets are rescaled
-    (:func:`~storyai.planner.rebalance_targets`). The result depends only
+    remaining outline targets run more than ``book_length.tolerance``
+    over the book budget, the remaining targets are scaled down
+    (:func:`~storyai.planner.rebalance_targets`); they never grow. The result depends only
     on chapters already on disk, so a resumed run gets the same targets.
     The saved ``outline.json`` is not changed.
     """

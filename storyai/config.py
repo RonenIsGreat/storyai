@@ -22,8 +22,8 @@ Optional sections (nested in YAML, stored flat on the dataclass):
   ``target_words`` (``per_book`` overrides per book number). ``tolerance``
   (default 0.10) is how far a book may drift from its budget: it bounds
   the chapter counts the planner may pick (:func:`chapter_count_range`)
-  and, while writing, how far written chapters may drift before the
-  remaining chapters' targets are rescaled. ``chapters_per_book`` / ``words_per_chapter`` are then
+  and, while writing, how far a book may run over its budget before the
+  remaining chapters' targets are scaled down (they are never raised). ``chapters_per_book`` / ``words_per_chapter`` are then
   optional and derived (``chapters.max`` / ``chapter_words.typical``).
   Without ``book_length`` the fixed legacy layout is used.
 - ``planning.outline_review``: critique-and-revise the book outline.

@@ -21,9 +21,10 @@ run-state file, so **resume = re-scan of completed artifacts**.
      lengths are fitted to the book's word budget, and only chapter counts
      that can reach the budget within `book_length.tolerance` are
      accepted. While the book is written, if the chapters so far plus the
-     remaining targets drift further than `tolerance` from the budget, the
-     remaining chapters' targets are rescaled (`outline.json` itself is
-     not rewritten). Without `book_length`
+     remaining targets run more than `tolerance` over the budget, the
+     remaining chapters' targets are scaled down. They are never raised:
+     a chapter may end under target rather than pad (`outline.json`
+     itself is not rewritten). Without `book_length`
      the fixed layout (`chapters_per_book` × `words_per_chapter`) is used.
      Then the book title (`title.json`).
    - **Chapter**, one at a time so each uses what really happened so far:
@@ -123,7 +124,7 @@ Edit `storyai/config.yaml`:
 | `tone`             | Narrative tone                             |
 | `audience`         | Target audience                            |
 | `num_books`        | Books in the series (positive int)         |
-| `book_length`      | Adaptive planning: `target_words` per book, `per_book` overrides, `chapters: {min, max}`, `chapter_words: {min, typical, max}`, `tolerance` (0.10: how far a book may drift from its budget before the remaining chapters are retargeted) |
+| `book_length`      | Adaptive planning: `target_words` per book, `per_book` overrides, `chapters: {min, max}`, `chapter_words: {min, typical, max}`, `tolerance` (0.10: how far a book may run from its budget; chapter counts must fit it, and a book running over it gets shorter later chapters) |
 | `chapters_per_book`| Fixed layout only (no `book_length`): chapters per book |
 | `words_per_chapter`| Fixed layout only: target words per chapter |
 | `pov`              | Point of view                              |
