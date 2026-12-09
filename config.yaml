@@ -16,46 +16,33 @@
 # LLM-generated, so there is no config field for it.
 
 premise: >-
-  When ordinary office worker Daniel Hayes wakes on a cold stone floor, he
-  discovers that Earth has been turned into a massive multiplayer survival
-  game. A mysterious system announces humanity's first dungeon trial. People
-  receive classes, status windows, and a chance to survive. Daniel gets what
-  looks like the worst class in the game: weak, mocked by everyone, and
-  nearly useless in a fight. As the series goes on he finds out its true
-  potential, one surprising step per book, and what the class really is ties
-  into why humanity was chosen. The trials grow stranger and more dangerous, while bizarre
-  creatures, absurd game rules, and unseen administrators turn survival into
-  a spectacle made for an audience's entertainment. The trials are designed
-  to be bizarre and outrageous, and even powerful loot can come with ridiculous
-  or humiliating requirements—for example, a potent magic ring that only
-  works when attached to Daniel's penis. Daniel must exploit the system to stay alive and uncover who
-  made Earth part of the game, how they did it, and why humanity was chosen.
-  Each book should reveal meaningful clues and complications, while keeping
-  some answers back. Across the three-book series, build toward a surprising
-  but well-earned ending that explains the transformation, resolves the
-  central mystery, and gives Daniel's choices lasting consequences.
+  Ordinary office worker Daniel Hayes wakes on a cold stone floor to find
+  Earth turned into a massive multiplayer survival game, staged by unseen
+  administrators as entertainment for an audience. Everyone gets a class, a
+  status window and a trial to survive. Daniel gets what looks like the
+  worst class in the game: weak, mocked by everyone and nearly useless in a
+  fight. Book by book he discovers its true potential; by the last book it
+  lets him do what no player is supposed to, and what it really is ties
+  into why humanity was chosen.
+  The trials are bizarre and dangerous. Rewards are genuinely useful but
+  often come with a ridiculous or humiliating catch, like a potent magic
+  ring that only works when attached to Daniel's penis; every reward's
+  catch is different. Recurring characters push Daniel around: a rival who
+  got a great class and won't stop gloating, a reluctant ally, and a
+  cheerful host who speaks for the admins.
+  Across three books Daniel uncovers who made Earth part of the game, how,
+  and why. Each book reveals real clues and keeps some answers back,
+  building to a surprising but earned ending where his choices have
+  lasting consequences.
 genre: LitRPG, GameLit, fantasy, action adventure
 tone: >-
-  Fast-paced, suspenseful, bizarre, and very irreverent, with frequent adult,
-  crude, dark, and deliberately offensive jokes. Use sharp satire, taboo
-  absurdity, gallows humor, petty insults, adult sexual humor, and comic
-  reversals, balanced with real danger and emotional stakes. Make clear that
-  the game stages its bizarre trials for an audience's entertainment. Let
-  rewards be genuinely useful but sometimes ridiculous or humiliating to use;
-  lean into awkward situations like a powerful magic ring that must be
-  attached to Daniel's penis. Keep sexual jokes comedic rather than graphic.
-  Keep the humor original to this series;
-  do not imitate any specific author or book. Let jokes arise from Daniel's
-  point of view, character clashes, and the ridiculous logic of the game.
-  WRITING STYLE: use very simple English, the way an ordinary person talks
-  out loud. Use short, common words (a 12-year-old should understand every
-  sentence). Most sentences should be under 15 words. One idea per sentence.
-  Use contractions (I'm, don't, can't). No fancy vocabulary, no poetic or
-  literary phrasing, no metaphors or similes unless they are quick and
-  everyday. Do not describe scenery, light, smells, or sounds in long
-  passages; give at most one short detail, then get back to what happens.
-  Show action and reactions directly. Jokes should be blunt and easy to
-  follow.
+  Fast, suspenseful, bizarre and very irreverent. Crude, dark adult humor:
+  satire, gallows humor, petty insults, comic reversals, and sexual jokes
+  that stay comedic, not graphic. Aim the meanest jokes at the game, the
+  admins, other players' egos and Daniel himself. Jokes come from Daniel's
+  voice, clashes between characters and the game's ridiculous logic, and
+  are original to this series. Under the jokes the danger is real: people
+  die and choices cost something.
 audience: adult readers of LitRPG and progression fantasy who enjoy irreverent,
   edgy humor, bizarre situations, and clear, accessible prose
 num_books: 3
@@ -77,21 +64,19 @@ book_length:
   chapter_words: {min: 1200, typical: 3000, max: 5000}
   tolerance: 0.10   # allowed drift from the budget; running over it shortens later chapters
 pov: >-
-  Strict first person, in Daniel Hayes's voice. Daniel tells the story as "I"
-  and "me," like he is talking to a friend. He tells what happens and what he
-  does; his attitude shows in his word choice, his jokes, and what he says out
-  loud. Keep his thoughts short: usually one line, often a blunt judgment or a
-  joke, and then the story moves on. Every thought should lead to an action or
-  a spoken line within two sentences. Don't explain a feeling after showing it,
-  don't repeat a feeling he already had in this scene, and don't stop the
-  action to reflect. Longer reflection (one short paragraph at most) is only
-  for quiet moments after something big happens, and it ends with Daniel
-  deciding what to do next. Let other characters push the scene with their own
-  goals, arguments, and choices. Write thoughts as plain narration with no
-  "I thought", no quotation marks, and no italics. Avoid filter phrases like
-  "I felt", "I saw", "I realized", "I could feel": just state the thing.
-  Use quotation marks ONLY for words spoken out loud. Never report another
-  character's private thoughts or events Daniel cannot perceive.
+  Strict first person in Daniel Hayes's voice, like he's telling a friend
+  what happened. Plain, simple English: short common words, most sentences
+  under 15 words, contractions, nothing fancy or poetic. His attitude shows
+  in his word choice, his jokes and what he says out loud. Thoughts are
+  short, usually one line, and lead to an action or a spoken line within
+  two sentences. Don't explain a feeling after showing it, and don't repeat
+  one. Reflect only in quiet moments after something big, one short
+  paragraph at most, ending with a decision. Description: one short detail,
+  then back to what happens. Other characters push scenes with their own
+  goals and arguments. Thoughts are plain narration (no "I thought", no
+  italics); quotation marks only for words spoken aloud. No "I felt", "I
+  saw" or "I realized": just state the thing. Never report what others
+  think or what Daniel can't perceive.
 tense: past tense
 # How much inner thought scene plans allow: light | medium | heavy.
 # light: almost all scenes low, sequels medium, never a long reflection.
