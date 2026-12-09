@@ -103,7 +103,8 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional, Sequence
 
 import yaml
 
@@ -119,6 +120,8 @@ from storyai.emotions import normalize_emotion, to_intensity, to_palette
 from storyai import metrics as prose_metrics
 from storyai.llm import LLMClient, LLMError, strip_code_fences
 from storyai.progress import log_event
+from storyai.revision import RevisionMixin, find_quote, quoted_issues
+from storyai import memory as scene_memory
 from storyai.state import RunState, atomic_write, write_json
 
 __all__ = ["Writer", "load_beats_yaml"]
@@ -379,6 +382,27 @@ def _blocks_to_prose(blocks: List[Dict[str, Any]]) -> str:
     return output.strip()
 
 
+def _card_targets(entry: Dict[str, Any], cards: List[Dict[str, Any]], default: int) -> List[int]:
+    """Per-scene word targets: the cards' own, else the chapter target split evenly."""
+    chapter_target = _positive_int(entry.get("target_words")) or default
+    card_targets = [_positive_int(card.get("target_words")) for card in cards]
+    if all(card_targets):
+        return [int(t) for t in card_targets]
+    return [chapter_target // len(cards)] * len(cards)
+
+
+def _thread_ids(value: Any) -> List[str]:
+    """Thread IDs (``T<n>``) named in a card field (a list or a string)."""
+    items = value if isinstance(value, list) else [value] if isinstance(value, str) else []
+    found: List[str] = []
+    for item in items:
+        for match in re.findall(r"\bT\d+\b", str(item), re.IGNORECASE):
+            match = match.upper()
+            if match not in found:
+                found.append(match)
+    return found
+
+
 def _validate_chapter_plan(obj: Any, max_scenes: int) -> None:
     """``{"scenes": [...]}``: 1..max_scenes cards, each with a summary."""
     if not isinstance(obj, dict) or not isinstance(obj.get("scenes"), list):
@@ -421,8 +445,11 @@ def load_beats_yaml(path: Path | str) -> List[str]:
     return beats
 
 
-class Writer:
+class Writer(RevisionMixin):
     """Writes chapters scene-by-scene and maintains the continuity ledger.
+
+    The review cycles after drafting (cut pass, chapter audit and quality
+    bar, book revision) come from :class:`~storyai.revision.RevisionMixin`.
 
     *config*, *state* and *llm* are injectable so tests can point the writer
     at a temp output tree and a mocked LLM.
@@ -544,8 +571,13 @@ class Writer:
         chapter_summary: str = "",
         card: Optional[Dict[str, Any]] = None,
         used_bits: Optional[List[Any]] = None,
+        next_text: str = "",
     ) -> str:
-        """Build the per-scene prompt (see module docstring for the parts)."""
+        """Build the per-scene prompt (see module docstring for the parts).
+
+        *next_text* is the opening of the already-written next scene, given
+        when an existing scene is rewritten so it still leads into it.
+        """
         cfg = self.config
         beats = list(beats) if beats else [beat]
         card = card or {}
@@ -557,14 +589,21 @@ class Writer:
         tense = getattr(cfg, "tense", None)
         if not isinstance(tense, str) or not tense.strip():
             tense = "past tense"
-        phrases = ", ".join(cfg.avoid_phrases) if cfg.avoid_phrases else "(none)"
-        style = (
-            "STYLE RULES\n"
-            f"- Point of view: {cfg.pov}\n"
-            f"- Tense: {tense}\n"
-            f"- Tone: {cfg.tone}\n"
-            f"- Never use these phrases: {phrases}"
-        )
+        style_lines = [
+            "STYLE RULES",
+            f"- Point of view: {cfg.pov}",
+            f"- Tense: {tense}",
+            f"- Tone: {cfg.tone}",
+        ]
+        if cfg.avoid_phrases:
+            style_lines.append("- Never use these phrases: " + ", ".join(cfg.avoid_phrases))
+        overused = self._overused_phrases()
+        if overused:
+            style_lines.append(
+                "- Already overused in this book, so don't use them again: "
+                + "; ".join(f"'{phrase}'" for phrase in overused)
+            )
+        style = "\n".join(style_lines)
         sample = self._narration_sample()
         if sample:
             style += (
@@ -633,6 +672,11 @@ class Writer:
             "\n".join(earlier_lines) if earlier_lines else "No earlier chapters in this book."
         )
 
+        # 4b. Earlier scenes (any book) that connect to this one.
+        related = self._related_scenes_block(card, chapter_num)
+        if related:
+            earlier_block += "\n\nEARLIER SCENES THAT CONNECT TO THIS ONE (stay consistent; call back where it fits):\n" + related
+
         # 5. This chapter: title, summary and where this scene sits in it.
         chapter_lines = [f"Chapter {chapter_num}" + (f": {chapter_title}" if chapter_title else "")]
         if chapter_summary:
@@ -669,7 +713,14 @@ class Writer:
                 card_lines.append(f"- {label}: {value.strip()}")
         card_block = ("\nScene card:\n" + "\n".join(card_lines)) if card_lines else ""
 
-        if beat_index + 1 < len(beats):
+        if next_text:
+            next_block = (
+                "The next scene is already written and starts like this:\n"
+                + next_text
+                + "\nEnd this scene so it leads straight into that. Do not write "
+                "or resolve the next scene."
+            )
+        elif beat_index + 1 < len(beats):
             next_block = (
                 "The next scene will be: " + beats[beat_index + 1] + "\n"
                 "Stop this scene where that one begins. Do not write or resolve "
@@ -800,12 +851,7 @@ class Writer:
 
         cards = _scene_cards(outline_entry)
         prior_summaries = prior_summaries or {}
-        chapter_target = _positive_int(outline_entry.get("target_words")) or self.config.words_per_chapter
-        card_targets = [_positive_int(card.get("target_words")) for card in cards]
-        if all(card_targets):
-            targets = [int(t) for t in card_targets]
-        else:
-            targets = [chapter_target // len(cards)] * len(cards)
+        targets = _card_targets(outline_entry, cards, self.config.words_per_chapter)
 
         chapter_path = self._chapter_path(book, chapter)
         sidecar_path = self._sidecar_path(book, chapter)
@@ -834,6 +880,7 @@ class Writer:
             chapter_title=title.strip() if isinstance(title, str) else "",
             chapter_summary=summary.strip() if isinstance(summary, str) else "",
             used_bits=used_bits if isinstance(used_bits, list) else None,
+            ledger=ledger,
         )
 
     def _write_structured_chapter(
@@ -847,8 +894,87 @@ class Writer:
         chapter_title: str = "",
         chapter_summary: str = "",
         used_bits: Optional[List[Any]] = None,
+        ledger: Optional[Dict[str, Any]] = None,
     ) -> str:
-        """Draft, check and tag each scene, then render Markdown + TTS together."""
+        """Draft, check and tag each scene, then render Markdown + TTS together.
+
+        After the last scene the chapter goes through its review cycle
+        (:meth:`_post_process_chapter`: continuity audit, then the quality
+        bar) before it is marked done.
+        """
+        ctx = self._chapter_session(
+            book, chapter, cards, targets, bible, prior_summaries,
+            chapter_title, chapter_summary, used_bits, ledger,
+        )
+        existing_text = ctx.persist() if ctx.scene_store else ""
+        if ctx.completed:
+            write_json(ctx.sidecar_path, ctx.completed)
+
+        for index, card in enumerate(cards):
+            if index in ctx.completed:
+                continue
+            target_words = targets[index]
+            prompt = self._scene_prompt(
+                card["summary"],
+                bible,
+                prior_summaries,
+                chapter,
+                existing_text,
+                target_words,
+                beat_index=index,
+                beats=ctx.summaries,
+                chapter_title=chapter_title,
+                chapter_summary=chapter_summary,
+                card=card,
+                used_bits=used_bits,
+            )
+            present = self._present_names(ctx, card, existing_text)
+            blocks, prose, review = self._draft_scene(
+                prompt, target_words, card, ctx.cast, ctx.character_names,
+                ctx.narration_speaker, present, index,
+            )
+            record: Dict[str, Any] = {"blocks": blocks, "prose": prose}
+            if review is not None:
+                record["review"] = review
+            ctx.scene_store[str(index)] = record
+            for note in (review or {}).get("speaker_notes", []):
+                log_event(self.state.root, "speaker", note, book, chapter, index + 1)
+
+            # Canonical structured data goes first. Markdown and TTS are
+            # reproducible from it if the process stops during these writes.
+            write_json(ctx.blocks_path, ctx.scene_store)
+            ctx.completed.append(index)
+            write_json(ctx.sidecar_path, ctx.completed)
+            existing_text = ctx.persist()
+
+        write_json(ctx.sidecar_path, list(range(len(cards))))
+        if self.config.review_enabled:
+            self._post_process_chapter(ctx)
+            existing_text = ctx.persist()
+        self.state.mark_done("write", book, chapter, "chapter")
+        return existing_text
+
+    def _chapter_session(
+        self,
+        book: int,
+        chapter: int,
+        cards: List[Dict[str, Any]],
+        targets: List[int],
+        bible: Optional[Dict[str, Any]],
+        prior_summaries: Dict[int, str],
+        chapter_title: str = "",
+        chapter_summary: str = "",
+        used_bits: Optional[List[Any]] = None,
+        ledger: Optional[Dict[str, Any]] = None,
+    ) -> Any:
+        """Load a chapter's scene store and everything needed to (re)write its scenes.
+
+        Returns a namespace with the cards, targets, cast, the validated
+        ``scene_store`` (scene index -> record), the completed scene list,
+        and ``render()`` / ``persist()`` that rebuild the chapter Markdown
+        and, once every scene exists, the TTS script from the store. Used by
+        the scene loop and by the chapter and book review cycles.
+        """
         chapter_path = self._chapter_path(book, chapter)
         sidecar_path = self._sidecar_path(book, chapter)
         blocks_path = self._blocks_path(book, chapter)
@@ -865,13 +991,15 @@ class Writer:
         cast = CastIndex.from_characters(
             characters if isinstance(characters, list) else [], narration_speaker
         )
-        summaries = [card["summary"] for card in cards]
-        # Phrases the book's earlier chapters already used (review check).
+        # Phrases the book's earlier chapters already used (review check and
+        # the "overused" list in scene prompts).
         self._earlier_ngrams = (
             self._earlier_ngram_counts(book, chapter)
             if self.config.review_enabled and self.config.cross_chapter_repeats
             else None
         )
+        self._scene_index_cache = None
+        self._current_book = book
 
         if blocks_path.is_file():
             try:
@@ -912,7 +1040,7 @@ class Writer:
         # lands between those writes, recover the scene from its stored blocks.
         completed = sorted(set(completed) | {int(key) for key in scene_store})
 
-        def render_artifacts() -> tuple[str, dict]:
+        def render() -> tuple[str, dict]:
             markdown_scenes: List[str] = []
             tts_segments: List[Dict[str, Any]] = []
             for scene_index in range(len(cards)):
@@ -926,68 +1054,99 @@ class Writer:
             return markdown, {"segments": tts_segments, "source": "writer"}
 
         def persist() -> str:
-            markdown, script = render_artifacts()
+            markdown, script = render()
             atomic_write(chapter_path, markdown)
             if len(scene_store) == len(cards):
                 write_json(script_path, script)
                 self.state.mark_done("dialogue", book, chapter, "script")
             return markdown
 
-        existing_text = persist() if scene_store else ""
-        if completed != sorted(completed):
-            raise RuntimeError(f"invalid scene completion state in {sidecar_path}")
-        if completed:
-            write_json(sidecar_path, completed)
+        return SimpleNamespace(
+            book=book, chapter=chapter, cards=cards, targets=targets,
+            summaries=[card["summary"] for card in cards], bible=bible,
+            prior_summaries=prior_summaries, chapter_title=chapter_title,
+            chapter_summary=chapter_summary, used_bits=used_bits, ledger=ledger,
+            cast=cast, character_names=character_names,
+            narration_speaker=narration_speaker, scene_store=scene_store,
+            completed=completed, blocks_path=blocks_path, sidecar_path=sidecar_path,
+            render=render, persist=persist,
+        )
 
-        for index, card in enumerate(cards):
-            if index in completed:
-                continue
-            target_words = targets[index]
-            prompt = self._scene_prompt(
-                card["summary"],
-                bible,
-                prior_summaries,
-                chapter,
-                existing_text,
-                target_words,
-                beat_index=index,
-                beats=summaries,
-                chapter_title=chapter_title,
-                chapter_summary=chapter_summary,
-                card=card,
-                used_bits=used_bits,
-            )
-            present = self._scene_characters(
-                card["summary"],
-                bible,
-                chapter_summary + "\n" + self._tail(existing_text, _PRESENCE_TAIL_WORDS)
-                + "\n" + "\n".join(str(n) for n in card.get("characters", []) or []),
-            )
-            blocks, prose, review = self._draft_scene(
-                prompt, target_words, card, cast, character_names,
-                narration_speaker, [c["name"] for c in present], index,
-            )
-            for note in (review or {}).get("speaker_notes", []):
-                log_event(self.state.root, "speaker", note, book, chapter, index + 1)
-            record: Dict[str, Any] = {"blocks": blocks, "prose": prose}
-            if review is not None:
-                record["review"] = review
-            scene_store[str(index)] = record
+    @staticmethod
+    def _scene_text(record: Dict[str, Any]) -> str:
+        """A stored scene as plain prose (speaker markers removed)."""
+        return _render_blocks(record.get("blocks", []))
 
-            # Canonical structured data goes first. Markdown and TTS are
-            # reproducible from it if the process stops during these writes.
-            write_json(blocks_path, scene_store)
-            completed.append(index)
-            write_json(sidecar_path, completed)
-            existing_text = persist()
+    def _session_for(
+        self,
+        book: int,
+        chapter: int,
+        outline_entry: Dict[str, Any],
+        bible: Optional[Dict[str, Any]],
+        ledger: Optional[Dict[str, Any]] = None,
+    ) -> Any:
+        """Open an already-written chapter for revision (``None`` if incomplete)."""
+        entry = dict(outline_entry)
+        plan_path = self.state.step_path("write", book, chapter, "plan")
+        if plan_path.is_file():
+            entry["scenes"] = json.loads(plan_path.read_text(encoding="utf-8"))["scenes"]
+        cards = _scene_cards(entry)
+        targets = _card_targets(entry, cards, self.config.words_per_chapter)
+        prior = {}
+        for number in range(1, chapter):
+            path = self.state.step_path("write", book, number, "summary")
+            if path.is_file():
+                prior[number] = path.read_text(encoding="utf-8")
+        used_bits = ledger.get("used_bits") if isinstance(ledger, dict) else None
+        self._character_states = _character_states(ledger)
+        title, summary = entry.get("title"), entry.get("summary")
+        ctx = self._chapter_session(
+            book, chapter, cards, targets, bible, prior,
+            title.strip() if isinstance(title, str) else "",
+            summary.strip() if isinstance(summary, str) else "",
+            used_bits if isinstance(used_bits, list) else None, ledger,
+        )
+        return ctx if len(ctx.scene_store) == len(cards) else None
 
-        write_json(sidecar_path, list(range(len(cards))))
-        self.state.mark_done("write", book, chapter, "chapter")
-        return existing_text
+    def _present_names(self, ctx: Any, card: Dict[str, Any], existing_text: str) -> List[str]:
+        """Names of the characters taking part in a scene (for speaker labelling)."""
+        present = self._scene_characters(
+            card["summary"],
+            ctx.bible,
+            ctx.chapter_summary + "\n" + self._tail(existing_text, _PRESENCE_TAIL_WORDS)
+            + "\n" + "\n".join(str(n) for n in card.get("characters", []) or []),
+        )
+        return [c["name"] for c in present]
 
     # ------------------------------------------------------------------
     # Scene drafting, speaker resolution, review and emotion labels
     # ------------------------------------------------------------------
+
+    def _overused_phrases(self, limit: int = 12) -> List[str]:
+        """Distinctive 4-word phrases the book's earlier chapters used 3+ times."""
+        earlier = getattr(self, "_earlier_ngrams", None)
+        if not earlier:
+            return []
+        return [gram for gram, count in earlier.most_common(limit * 3) if count >= 3][:limit]
+
+    def _related_scenes_block(self, card: Dict[str, Any], chapter: int) -> str:
+        """Earlier scenes (this book or before) most related to *card*."""
+        limit = self.config.related_scenes
+        book = getattr(self, "_current_book", None)
+        if not limit or not card or book is None:
+            return ""
+        cache = getattr(self, "_scene_index_cache", None)
+        if cache is None:
+            cache = scene_memory.load_index(self.state)
+            self._scene_index_cache = cache
+        lines = []
+        for entry in scene_memory.related(cache, card, book, chapter, limit):
+            where = f" ({entry['location']})" if entry.get("location") else ""
+            lines.append(
+                f"- Book {entry['book']}, chapter {entry['chapter']}, scene {entry['scene']}"
+                f"{where}: {entry['summary']}"
+            )
+        return "\n".join(lines)
 
     def _narration_sample(self) -> str:
         """The voice sample for scene prompts: the config's text, else the
@@ -1082,6 +1241,14 @@ class Writer:
             review = dict(review or {})
             # A kept revision records its own notes; otherwise the draft's.
             review.setdefault("speaker_notes", notes)
+        if self.config.review_enabled and self.config.cut_pass:
+            blocks, prose, cut = self._cut_pass(
+                prose, blocks, card, target_words, cast, character_names,
+                narration_speaker, present_names,
+            )
+            if cut:
+                review = dict(review or {})
+                review["cuts"] = cut
         blocks = self._label_emotions(blocks)
         return blocks, prose, review
 
@@ -1261,19 +1428,20 @@ class Writer:
             + prose
             + """
 
-Respond with JSON: {"issues": ["...", ...]}
-List at most 4 concrete problems, only real ones, for example: the scene's goal or turn is missing; other characters don't push back or act; the narrator repeats a feeling or explains a joke; thoughts stall the action; a line contradicts the scene card; the ending resolves something the next scene needs.
+Respond with JSON: {"issues": [{"quote": "...", "problem": "..."}, ...]}
+List at most 4 concrete problems, only real ones, for example: the narrator repeats a feeling or explains a joke; thoughts stall the action; other characters don't push back or act; a line contradicts the scene card; the ending resolves something the next scene needs.
+"quote" must copy, word for word, the sentence from the scene the problem is about. Only for a problem with the whole scene (its goal or turn is missing) leave "quote" empty.
 Return {"issues": []} if the scene works."""
         )
         try:
             payload = self.llm.complete_json(
-                prompt, max_tokens=512, temperature=self.config.json_temperature
+                prompt, max_tokens=640, temperature=self.config.json_temperature
             )
         except (LLMError, ValueError, TypeError):
             return []
         if not isinstance(payload, dict) or not isinstance(payload.get("issues"), list):
             return []
-        return [i.strip() for i in payload["issues"][:4] if isinstance(i, str) and i.strip()]
+        return quoted_issues(payload["issues"][:6], prose)[:4]
 
     def _review_scene(
         self,
@@ -1383,6 +1551,8 @@ Return {"issues": []} if the scene works."""
         bible: Optional[Dict[str, Any]],
         ledger: Optional[Dict[str, Any]] = None,
         prior_summaries: Optional[Dict[int, str]] = None,
+        threads_block: str = "",
+        required_threads: Sequence[str] = (),
     ) -> Dict[str, Any]:
         """Create (or re-read) the scene cards for one chapter.
 
@@ -1390,6 +1560,13 @@ Return {"issues": []} if the scene works."""
         entry, the next chapter (so this one sets it up), what actually
         happened so far (summaries) and the current continuity ledger.
         Saved to ``chapters/chapter_NN.plan.json`` as ``{"scenes": [...]}``.
+
+        *threads_block* lists the open threads and set-ups by ID (see
+        :mod:`storyai.threads`); each card may name the IDs it ``advances``
+        or ``resolves``. Every ID in *required_threads* (overdue, or due to
+        be resolved now) must appear in some card; a plan that misses one is
+        retried, and if the model still can't manage it the plan is accepted
+        without the requirement and the miss is logged.
         """
         if self.state.is_done("write", book, chapter, "plan"):
             path = self.state.step_path("write", book, chapter, "plan")
@@ -1456,15 +1633,50 @@ Each scene object MUST have:
 - "interiority": {interiority_rule}
 - "target_words": this scene's length; the scenes add up to about {target} words
 - "ends_with": the line of action or tension the scene ends on
-Scenes connect by cause and effect. Don't reuse jokes or situations from the ledger. Don't resolve open threads early unless this chapter's summary does."""
+- "advances" and "resolves": lists of thread IDs (like "T3") from the open threads below that this scene moves forward or settles; empty lists if none
+Scenes connect by cause and effect. Don't reuse jokes or situations from the ledger. Don't resolve open threads early unless this chapter's summary does or the thread list says it must be resolved now."""
         )
-        payload = self.llm.complete_json(
-            prompt,
-            schema_validator=lambda obj: _validate_chapter_plan(obj, max_scenes),
-            max_tokens=2048,
-            temperature=self.config.plan_temperature,
-            min_p=self.config.plan_min_p,
-        )
+        if threads_block:
+            prompt += "\n\nOpen threads and set-ups (IDs):\n" + threads_block
+        required = [str(t) for t in required_threads]
+
+        def validate(obj: Any) -> None:
+            _validate_chapter_plan(obj, max_scenes)
+            if required:
+                named = set()
+                for card in obj["scenes"]:
+                    for key in ("advances", "resolves"):
+                        named.update(_thread_ids(card.get(key)))
+                missing = [t for t in required if t not in named]
+                if missing:
+                    raise ValueError(
+                        "these threads must be advanced or resolved in this chapter: "
+                        + ", ".join(missing)
+                    )
+
+        try:
+            payload = self.llm.complete_json(
+                prompt,
+                schema_validator=validate,
+                max_tokens=2048,
+                temperature=self.config.plan_temperature,
+                min_p=self.config.plan_min_p,
+            )
+        except LLMError:
+            if not required:
+                raise
+            log_event(
+                self.state.root, "threads",
+                "chapter plan could not place required threads " + ", ".join(required),
+                book, chapter,
+            )
+            payload = self.llm.complete_json(
+                prompt,
+                schema_validator=lambda obj: _validate_chapter_plan(obj, max_scenes),
+                max_tokens=2048,
+                temperature=self.config.plan_temperature,
+                min_p=self.config.plan_min_p,
+            )
         characters = bible.get("characters", []) if isinstance(bible, dict) else []
         cast = CastIndex.from_characters(
             characters if isinstance(characters, list) else [], narration_speaker
@@ -1478,6 +1690,8 @@ Scenes connect by cause and effect. Don't reuse jokes or situations from the led
             if self.config.interiority == "light" and level == "high":
                 level = "medium"  # light interiority: no long reflection at all
             card["interiority"] = level
+            for key in ("advances", "resolves"):
+                card[key] = _thread_ids(card.get(key))
             names = card.get("characters") if isinstance(card.get("characters"), list) else []
             resolved = [cast.resolve(str(n)) for n in names]
             card["characters"] = list(dict.fromkeys(n for n in resolved if n))
@@ -1631,7 +1845,9 @@ Scenes connect by cause and effect. Don't reuse jokes or situations from the led
                 "images this chapter used, so later chapters don't repeat them. "
                 "characters holds one object per important character for their "
                 "state right now: {\"name\", \"where\", \"wants_now\", \"condition\", "
-                "\"stance\"} (stance = how they feel about the narrator); when a "
+                "\"stance\", \"knows\"} (stance = how they feel about the narrator; "
+                "knows = a short list of the important things this character "
+                "knows, especially secrets and clues others don't); when a "
                 "character's state changes, remove their old object and add the new "
                 "one. clues_revealed lists mystery clues and answers the reader has "
                 "learned. setups_open lists planted set-ups (objects, promises, "
@@ -1783,6 +1999,11 @@ def _character_states(ledger: Optional[Dict[str, Any]]) -> Dict[str, str]:
             )
             if str(entry.get(key, "")).strip()
         ]
+        knows = entry.get("knows")
+        if isinstance(knows, list) and knows:
+            parts.append("knows: " + ", ".join(str(k) for k in knows[:8]))
+        elif isinstance(knows, str) and knows.strip():
+            parts.append("knows: " + knows.strip())
         if parts:
             # The newest entry for a name wins.
             states[str(entry["name"]).strip().casefold()] = "; ".join(parts)

@@ -5,7 +5,7 @@
 # Required keys: premise, genre, tone, audience, num_books, pov,
 # llm_model_path, and either `book_length` (the planner sizes each book)
 # or the fixed layout `chapters_per_book` + `words_per_chapter`.
-# Optional: `avoid_phrases`, `avoid_patterns`, `tense`, `dialogue_share`,
+# Optional: `avoid_patterns`, `tense`, `dialogue_share`,
 # `voice_sample`, `interiority`, `sampling`, `planning`, `review`, `tts`,
 # `trial` (see README.md).
 #
@@ -114,9 +114,15 @@ sampling:
   json: {temperature: 0.2}                # critiques and ledger updates
 planning:
   outline_review: true      # an editor pass critiques and revises each outline
-# Each scene is checked (banned phrases, filter words, similes, dialogue share,
-# repetition, length) and, with llm_critique, read by an editor prompt; a
-# failing scene is revised once and the revision kept only if it is better.
+  related_scenes: 3         # earlier scenes (any book) shown to each new scene (0 = off)
+  thread_max_age: 8         # chapters a thread may go untouched before it must be picked up
+# Review cycles. Scene: checks (filter words, similes, dialogue share, thought
+# runs, repeated feelings, phrases repeated in the scene or from earlier
+# chapters, length) plus an editor whose every issue must quote the draft;
+# a failing scene is revised once, then a cut pass removes padding.
+# Chapter: continuity audit against the ledger, then a quality bar that
+# redrafts the weakest scene. Book: an editor review before audio sends a
+# few targeted scene rewrites. Every step keeps a change only if it is better.
 review:
   enabled: true
   max_revisions: 1
@@ -127,6 +133,13 @@ review:
   thought_run_max: 3        # flag more thought sentences in a row than this (0 = off)
   feeling_repeat_max: 2     # flag a feeling word used more often in a scene (0 = off)
   cross_chapter_repeats: true  # flag 4-word phrases already used in earlier chapters
+  cut_pass: true            # after review, cut padding sentences an editor names
+  cut_max_share: 0.15       # at most this share of a scene's words
+  chapter_min_score: 6      # chapter score (1-10) below which the weakest scene is redrafted (0 = off)
+  chapter_redrafts: 2       # most redrafts per chapter
+  continuity_audit: true    # check each chapter against the ledger and fix contradictions
+  book_revision: true       # whole-book editor pass before audio
+  book_revision_max_fixes: 4  # most scene rewrites it may ask for
 # Extra review checks: regex (case-insensitive, on narration) and a limit per
 # 1000 words. The names filter_words and similes replace the built-in checks.
 avoid_patterns:
@@ -146,16 +159,3 @@ tts:
 llm_model_path: "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf"
 llm_context_size: 12288
 llm_gpu_layers: -1
-avoid_phrases:
-  - "suddenly"
-  - "all of a sudden"
-  - "little did I know"
-  - "couldn't help but"
-  - "a testament to"
-  - "sent a shiver down my spine"
-  - "the air was thick with"
-  - "a breath I didn't know I was holding"
-  - "let out a breath"
-  - "a mix of"
-  - "a symphony of"
-  - "orbs"

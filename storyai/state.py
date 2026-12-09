@@ -74,6 +74,12 @@ _STEP_TEMPLATES: Dict[Tuple[str, str], str] = {
     # book's work tree is deleted.
     ("series", "book_summary"): "series/book_{book:02d}_summary.md",
     ("series", "ledger"): "series/book_{book:02d}_ledger.json",
+    # Series-wide memory (survives finalize): scene index and promise schedule.
+    ("series", "scene_index"): "series/scene_index.json",
+    ("series", "threads"): "series/threads.json",
+    # Review cycle records: per chapter (audit, quality bar) and per book.
+    ("write", "post"): "book_{book:02d}/chapters/chapter_{chapter:02d}.post.json",
+    ("write", "book_review"): "book_{book:02d}/book_review.json",
 }
 
 

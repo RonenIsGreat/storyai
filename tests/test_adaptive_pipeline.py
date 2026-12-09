@@ -23,6 +23,8 @@ from storyai.writer import LEDGER_KEYS, Writer, _apply_ledger_delta
 # Helpers
 # ---------------------------------------------------------------------------
 
+# Review cycles beyond the scene checks are switched off where a test
+# covers only the scene checks (see test_review_cycles.py for those).
 BASE = {
     "premise": "Earth becomes a game show.",
     "genre": "LitRPG",
@@ -492,7 +494,7 @@ def test_review_revises_a_scene_that_fails_checks(tmp_path):
     ])
     config, state = make(
         tmp_path, llm,
-        review={"enabled": True, "llm_critique": False, "max_revisions": 1},
+        review={"enabled": True, "cut_pass": False, "chapter_min_score": 0, "continuity_audit": False, "llm_critique": False, "max_revisions": 1},
         avoid_phrases=["suddenly"],
     )
     writer = Writer(config, state, llm)
@@ -521,7 +523,7 @@ def test_review_keeps_the_draft_when_revision_is_worse(tmp_path):
     ])
     config, state = make(
         tmp_path, llm,
-        review={"enabled": True, "llm_critique": False},
+        review={"enabled": True, "cut_pass": False, "chapter_min_score": 0, "continuity_audit": False, "llm_critique": False},
         avoid_phrases=["suddenly"],
     )
     writer = Writer(config, state, llm)
@@ -536,7 +538,7 @@ def test_llm_critique_issues_trigger_revision(tmp_path):
         complete=[("DRAFT TO REVISE", SCENE_PROSE), ("Write this scene:", SCENE_PROSE)],
         complete_json=[("demanding fiction editor", {"issues": ["Sarah never pushes back."]})],
     )
-    config, state = make(tmp_path, llm, review={"enabled": True, "llm_critique": True})
+    config, state = make(tmp_path, llm, review={"enabled": True, "cut_pass": False, "chapter_min_score": 0, "continuity_audit": False, "llm_critique": True})
     writer = Writer(config, state, llm)
     writer.write_chapter(1, 1, scene_entry(), BIBLE)
     revise = llm.prompts("complete", "DRAFT TO REVISE")

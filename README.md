@@ -36,20 +36,45 @@ run-state file, so **resume = re-scan of completed artifacts**.
      before every spoken line (`[Sarah] "Move," she said.`) → markers parsed
      in code into speaker-tagged blocks (unmarked lines: the prose's own
      dialogue tags, then a small labelling call, then the narrator) →
-     scene review (banned phrases and their variants, `avoid_patterns`,
-     dialogue share, runs of thought sentences, repeated feelings, phrases
-     repeated within the scene or from earlier chapters, length, plus an
-     editor prompt) and at most `review.max_revisions` revisions → an
+     scene review (`avoid_patterns`, dialogue share, runs of thought
+     sentences, repeated feelings, phrases repeated within the scene or
+     from earlier chapters, length, plus an editor whose every issue must
+     quote the draft) and at most `review.max_revisions` revisions → a cut
+     pass that deletes padding sentences an editor names → an
      emotion and intensity for every line → chapter Markdown and TTS
      script (`scripts/chapter_NN.script.json`) rendered from the same
      blocks (`chapters/chapter_NN.blocks.json`, which also keeps each
-     scene's marked-up prose and review notes) → chapter summary → the
+     scene's marked-up prose and review notes) → the **chapter review
+     cycle**: a continuity audit against the ledger as it stood before the
+     chapter (locations, items, injuries, who knows what) that rewrites
+     contradicting scenes, then a score; below `review.chapter_min_score`
+     the weakest scene is redrafted (up to `review.chapter_redrafts`
+     times; `chapter_NN.post.json`) → chapter summary → the
      chapter is folded into the continuity ledger (`ledger_chNN.json`:
      locations, knowledge, injuries, items, relationships, open threads,
      jokes and images already used, each character's current state, clues
      revealed and set-ups still waiting for a payoff) before the next
-     chapter is planned. Each character's current state is added to their
-     card in the scene prompt.
+     chapter is planned. Each character's current state (including what
+     they know) is added to their card in the scene prompt.
+   - **Long memory.** Every scene is recorded in `series/scene_index.json`;
+     each new scene prompt gets the `planning.related_scenes` most related
+     earlier scenes from any book (shared characters, place, keywords). The
+     book's overused 4-word phrases are listed in each prompt as ones not
+     to use again.
+   - **Promise schedule.** Arc set-ups and the ledger's open threads get IDs
+     in `series/threads.json`. Each chapter plan sees them, and its scene
+     cards name the IDs they advance or resolve; threads untouched for
+     `planning.thread_max_age` chapters, set-ups due in this book's last
+     two chapters, and every open thread in the series' last two chapters
+     must be picked up.
+   - **Book review cycle.** After every chapter of a book is written and
+     before its summary and audio, a book editor reads each chapter's
+     summary, scenes and metrics and asks for up to
+     `review.book_revision_max_fixes` single-scene rewrites that keep every
+     event and fact (`book_review.json`).
+   - Every review step keeps a change only if the scene fails no more
+     checks than before, and each step is recorded so a resumed run does
+     not repeat it.
    - The arc lists **set-ups** each book plants and the later book where
      each pays off; book plans and outlines are told what to plant and
      what is due, the outline editor checks it, and the last book must
@@ -96,6 +121,8 @@ output/
   series/
     bible.json        # series bible (characters, world, rules)
     voice_sample.md   # generated narration voice sample
+    scene_index.json  # every scene so far (long memory across books)
+    threads.json      # open threads and set-ups with IDs (promise schedule)
     arc.json          # multi-book arc plan
     voices.json       # voice assignments for TTS
     voices/           # neutral clips + <character>/<emotion>.wav bank
@@ -108,9 +135,11 @@ output/
     outline.json      # per-book outline (reviewed)
     title.json        # LLM-generated book title
     ledger_ch01.json  # continuity ledger after each chapter
+    book_review.json  # whole-book review and the rewrites it made
     chapters/
       chapter_01.plan.json    # scene cards
       chapter_01.blocks.json  # tagged blocks, prose, review notes
+      chapter_01.post.json    # chapter audit and quality-bar rounds
       chapter_01.md
     scripts/
       chapter_01.script.json
@@ -156,7 +185,7 @@ Edit `config.yaml`:
 | `llm_model_path`   | Local GGUF model file                      |
 | `llm_context_size` | Model context window (default `12288`)     |
 | `llm_gpu_layers`   | GPU layers (`-1` = all; `0` = CPU)         |
-| `avoid_phrases`    | *(optional)* style rules the writer avoids |
+| `avoid_phrases`    | *(optional, not needed)* exact phrases to ban; repeated phrases are already found and flagged automatically |
 | `tense`            | *(optional)* narrative tense (default `past tense`) |
 | `voice_sample`     | *(optional)* a sample of the narration voice put into every scene prompt as an example to match. Left out (or `auto`), it is written once per series from the POV, tone and the narrator's bible card, checked like a scene (retried up to twice) and saved to `output/series/voice_sample.md`. Your own text (up to 400 words) overrides it; `off` uses none |
 | `interiority`      | *(optional)* `light`, `medium` or `heavy`: how much inner thought scene plans allow (`light` never allows a long reflection) |
@@ -164,8 +193,8 @@ Edit `config.yaml`:
 | `trial`            | *(optional)* `chapters` (0 = off), `audio` (true): see *Trial runs* below |
 | `dialogue_share`   | *(optional)* target share of spoken words, 0–0.9 (default `0.35`) |
 | `sampling`         | *(optional)* scene drafting: `temperature` (0.8), `min_p` (0.05), `repeat_penalty` (1.05), `dry_multiplier` (0 = off; used only if your llama-cpp-python supports DRY); `plan: {temperature: 0.7, min_p: 0.05}` for bible, arc, book plan, outlines and scene plans; `json: {temperature: 0.2}` for critiques and ledger updates |
-| `planning`         | *(optional)* `outline_review` (true): critique and revise each outline |
-| `review`           | *(optional)* `enabled` (true), `max_revisions` (1), `llm_critique` (true), `min_scene_dialogue` (0.20), `filter_max_per_1k` (3.0), `simile_max_per_1k` (2.5), `thought_run_max` (3; 0 = off), `feeling_repeat_max` (2; 0 = off), `cross_chapter_repeats` (true) |
+| `planning`         | *(optional)* `outline_review` (true): critique and revise each outline; `related_scenes` (3; 0 = off): earlier scenes shown to each new scene; `thread_max_age` (8; 0 = off): chapters a thread may go untouched |
+| `review`           | *(optional)* `enabled` (true), `max_revisions` (1), `llm_critique` (true), `min_scene_dialogue` (0.20), `filter_max_per_1k` (3.0), `simile_max_per_1k` (2.5), `thought_run_max` (3; 0 = off), `feeling_repeat_max` (2; 0 = off), `cross_chapter_repeats` (true), `cut_pass` (true), `cut_max_share` (0.15), `chapter_min_score` (6; 0 = off), `chapter_redrafts` (2), `continuity_audit` (true), `book_revision` (true), `book_revision_max_fixes` (4) |
 | `tts`              | *(optional)* `label_emotions` (true), `emotions`, `narration_emotions` (neutral, tense, amused), `candidates_per_emotion` (4), `identity_threshold` (0.70), `low_intensity` (`emotion` or `neutral`), `emotion_pauses` (true), `whisper_gain_db` (-4), `shout_gain_db` (3) |
 
 The bible prompt also asks for each character's `aliases`, `personality`,

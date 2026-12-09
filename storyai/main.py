@@ -47,7 +47,9 @@ from .announce import announcement_segments
 from .config import Config
 from .dashboard import ProgressDashboard
 from .finalize import finalize_book
+from . import memory as scene_memory
 from . import metrics as prose_metrics
+from .threads import ThreadBook
 from .llm import LLMClient
 from .planner import Planner, rebalance_targets
 from .progress import ProgressReporter
@@ -266,6 +268,9 @@ def run_pipeline(
             arc_entry,
             prior_book_summary=prior_book_summary,
         )
+        threads = ThreadBook(state)
+        threads.add_arc_setups(book, arc_entry)
+        threads.save()
         num_chapters = len(outline["chapters"])
         last_chapter = (
             min(num_chapters, config.trial_chapters) if config.trial_active else num_chapters
@@ -289,10 +294,18 @@ def run_pipeline(
             entry = outline["chapters"][chapter - 1]
             if config.adaptive_planning:
                 reporter.set_step("plan_chapter")
+                threads_block, required = threads.schedule(
+                    book, chapter, num_chapters,
+                    final_book=(book == config.num_books),
+                    max_age=config.thread_max_age,
+                )
                 chapter_plan = writer.plan_chapter(
                     book, chapter, outline, bible, ledger=ledger,
                     prior_summaries=prior_summaries,
+                    threads_block=threads_block, required_threads=required,
                 )
+                threads.touch(chapter_plan["scenes"], book, chapter)
+                threads.save()
                 entry = dict(entry, scenes=chapter_plan["scenes"])
 
             reporter.set_step("write_scene")
@@ -306,6 +319,8 @@ def run_pipeline(
                 ledger=ledger,
             )
             written_words += len(text.split())
+            if entry.get("scenes"):
+                scene_memory.record_chapter(state, book, chapter, entry["scenes"])
             _report_quality(reporter, writer, config, book, chapter)
             reporter.add_words(
                 len(text.split()), count_for_rate=not chapter_was_cached
@@ -325,6 +340,8 @@ def run_pipeline(
                 ledger_before=final_ledger if chapter == 1 else None,
                 final=(chapter == num_chapters),
             )
+            threads.sync_from_ledger(ledger, book, chapter)
+            threads.save()
 
         if config.trial_active:
             _release_model(llm)
@@ -339,6 +356,13 @@ def run_pipeline(
             reporter.finish()
             print(_trial_message(config, state, last_chapter, config.trial_audio))
             return
+
+        if config.adaptive_planning:
+            reporter.set_step("book_revision")
+            reporter.set_detail("Reviewing the whole book")
+            writer.revise_book(
+                book, outline, bible, ledger, threads_block=threads.summary_block()
+            )
 
         reporter.set_step("book_summary")
         writer.book_summary(book, num_chapters)

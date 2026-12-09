@@ -145,7 +145,8 @@ BROODING = (
     "I wondered if she knew. Maybe she did. I felt scared. Why was I here? "
     "I was scared. Scared of everything.\n\n[Sarah] \"Move,\" Sarah said."
 )
-REVIEW_ONLY = {"enabled": True, "llm_critique": False, "max_revisions": 0}
+REVIEW_ONLY = {"enabled": True, "llm_critique": False, "max_revisions": 0,
+               "cut_pass": False, "chapter_min_score": 0, "continuity_audit": False}
 
 
 def test_review_flags_thought_runs_and_repeated_feelings(tmp_path):

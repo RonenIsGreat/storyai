@@ -84,7 +84,6 @@ Edit `config.yaml` in the project folder:
 | `llm_model_path`    | Local GGUF model file                      | `C:/AI/Models/gemma-4-12B-it-Q6_K.gguf` |
 | `llm_context_size`  | Model context window                       | `12288`                              |
 | `llm_gpu_layers`    | GPU layers (`-1` = all; `0` = CPU)         | `-1`                                 |
-| `avoid_phrases`     | *(optional)* style rules the writer avoids | list of strings                     |
 | `trial`             | *(optional)* write (and voice) only the first N chapters of book 1, then stop | `chapters: 3`, `audio: true` |
 | `voice_sample`      | *(optional)* sample of the narration voice for every scene prompt; written automatically when left out | your own text, or `off` |
 | `interiority`       | *(optional)* `light`, `medium` or `heavy` inner thought | `light` |

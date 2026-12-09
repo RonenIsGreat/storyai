@@ -88,6 +88,19 @@ DEFAULT_REVIEW: Dict[str, Any] = {
     "thought_run_max": 3,
     "feeling_repeat_max": 2,
     "cross_chapter_repeats": True,
+    "cut_pass": True,
+    "cut_max_share": 0.15,
+    "chapter_min_score": 6,
+    "chapter_redrafts": 2,
+    "continuity_audit": True,
+    "book_revision": True,
+    "book_revision_max_fixes": 4,
+}
+#: Defaults for the optional ``planning`` section.
+DEFAULT_PLANNING: Dict[str, Any] = {
+    "outline_review": True,
+    "related_scenes": 3,
+    "thread_max_age": 8,
 }
 #: Defaults for the optional ``tts`` section.
 DEFAULT_TTS: Dict[str, Any] = {
@@ -192,6 +205,16 @@ class Config:
     thought_run_max: int = DEFAULT_REVIEW["thought_run_max"]
     feeling_repeat_max: int = DEFAULT_REVIEW["feeling_repeat_max"]
     cross_chapter_repeats: bool = DEFAULT_REVIEW["cross_chapter_repeats"]
+    cut_pass: bool = DEFAULT_REVIEW["cut_pass"]
+    cut_max_share: float = DEFAULT_REVIEW["cut_max_share"]
+    chapter_min_score: int = DEFAULT_REVIEW["chapter_min_score"]
+    chapter_redrafts: int = DEFAULT_REVIEW["chapter_redrafts"]
+    continuity_audit: bool = DEFAULT_REVIEW["continuity_audit"]
+    book_revision: bool = DEFAULT_REVIEW["book_revision"]
+    book_revision_max_fixes: int = DEFAULT_REVIEW["book_revision_max_fixes"]
+    # planning: memory
+    related_scenes: int = DEFAULT_PLANNING["related_scenes"]
+    thread_max_age: int = DEFAULT_PLANNING["thread_max_age"]
     # tts
     label_emotions: bool = DEFAULT_TTS["label_emotions"]
     tts_emotions: Tuple[str, ...] = DEFAULT_EMOTIONS
@@ -351,7 +374,7 @@ class Config:
         trial_chapters = _int(trial, "chapters", "trial.chapters", 0, 99)
         trial_audio = _flag(trial, "trial.audio", "audio")
 
-        planning = _section(raw, "planning", {"outline_review": True})
+        planning = _section(raw, "planning", DEFAULT_PLANNING)
         outline_review = _flag(planning, "planning.outline_review")
         review = _section(raw, "review", DEFAULT_REVIEW)
         tts = _section(raw, "tts", DEFAULT_TTS)
@@ -419,6 +442,15 @@ class Config:
             thought_run_max=_int(review, "thought_run_max", "review.thought_run_max", 0, 20),
             feeling_repeat_max=_int(review, "feeling_repeat_max", "review.feeling_repeat_max", 0, 20),
             cross_chapter_repeats=_flag(review, "review.cross_chapter_repeats", "cross_chapter_repeats"),
+            cut_pass=_flag(review, "review.cut_pass", "cut_pass"),
+            cut_max_share=_float(review, "cut_max_share", "review.cut_max_share", 0.0, 0.4),
+            chapter_min_score=_int(review, "chapter_min_score", "review.chapter_min_score", 0, 10),
+            chapter_redrafts=_int(review, "chapter_redrafts", "review.chapter_redrafts", 0, 5),
+            continuity_audit=_flag(review, "review.continuity_audit", "continuity_audit"),
+            book_revision=_flag(review, "review.book_revision", "book_revision"),
+            book_revision_max_fixes=_int(review, "book_revision_max_fixes", "review.book_revision_max_fixes", 0, 20),
+            related_scenes=_int(planning, "related_scenes", "planning.related_scenes", 0, 10),
+            thread_max_age=_int(planning, "thread_max_age", "planning.thread_max_age", 0, 100),
             label_emotions=_flag(tts, "tts.label_emotions", "label_emotions"),
             tts_emotions=emotions,
             narration_emotions=narration_emotions,
@@ -496,7 +528,11 @@ class Config:
                 },
                 "tolerance": length["length_tolerance"],
             }
-        data["planning"] = {"outline_review": data.pop("outline_review")}
+        data["planning"] = {
+            "outline_review": data.pop("outline_review"),
+            "related_scenes": data.pop("related_scenes"),
+            "thread_max_age": data.pop("thread_max_age"),
+        }
         data["review"] = {
             "enabled": data.pop("review_enabled"),
             "max_revisions": data.pop("max_revisions"),
@@ -507,6 +543,13 @@ class Config:
             "thought_run_max": data.pop("thought_run_max"),
             "feeling_repeat_max": data.pop("feeling_repeat_max"),
             "cross_chapter_repeats": data.pop("cross_chapter_repeats"),
+            "cut_pass": data.pop("cut_pass"),
+            "cut_max_share": data.pop("cut_max_share"),
+            "chapter_min_score": data.pop("chapter_min_score"),
+            "chapter_redrafts": data.pop("chapter_redrafts"),
+            "continuity_audit": data.pop("continuity_audit"),
+            "book_revision": data.pop("book_revision"),
+            "book_revision_max_fixes": data.pop("book_revision_max_fixes"),
         }
         data["tts"] = {
             "label_emotions": data.pop("label_emotions"),
