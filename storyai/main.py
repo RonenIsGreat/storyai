@@ -70,6 +70,12 @@ def _release_model(runtime: Any) -> None:
         close()
 
 
+def _chapter_count(state: RunState, config: Config, book: int) -> int:
+    """Chapters in *book*: the outline decides (adaptive planning), else the config."""
+    count = state.book_chapter_count(book)
+    return count if count else config.chapters_per_book
+
+
 def run_pipeline(
     config: Config,
     state: RunState,
@@ -81,17 +87,21 @@ def run_pipeline(
 ) -> None:
     """Run the full pipeline (write, audio, finalize) for the series.
 
-    Each book is written, then voiced (per-chapter synthesis + MP3
-    encode), then finalized (chapter MP3s moved to ``final/<slug>/``).
-    ``export`` is a legacy argument kept for compatibility: it has no
-    effect (the combined m4b/mp3 audiobook file was removed).
+    Per book: plan (with ``book_length`` set: book plan, then an outline
+    whose chapter count and lengths the planner chooses, then a
+    critique-and-revise pass), title, then per chapter: scene cards (adaptive
+    planning only), write, summarize and fold into the continuity ledger, so
+    each chapter is planned and written from the latest state. Then the
+    book summary, voicing (per-chapter synthesis + MP3 encode) and
+    finalization (chapter MP3s moved to ``final/<slug>/``). ``export`` is a
+    legacy argument kept for compatibility: it has no effect.
     """
     if engine is None:
         engine = create_engine(config)
     if reporter is None:
         reporter = ProgressReporter(
             root=state.root,
-            total_words=config.total_chapters * config.words_per_chapter,
+            total_words=config.total_words,
         )
         reporter.start(config.num_books, config.total_chapters)
 
@@ -124,19 +134,33 @@ def run_pipeline(
         else:
             prior_book_summary = None
             final_ledger = None
-        outline = planner.book_outline(
-            book,
-            arc_entry,
-            prior_book_summary=prior_book_summary,
-            final_ledger=final_ledger,
-        )
+        if config.adaptive_planning:
+            reporter.set_detail("Planning the book")
+            book_plan = planner.book_plan(
+                book, arc_entry, prior_book_summary=prior_book_summary,
+                final_ledger=final_ledger,
+            )
+            reporter.set_detail("Outlining chapters")
+            outline = planner.adaptive_outline(
+                book, arc_entry, book_plan,
+                prior_book_summary=prior_book_summary, final_ledger=final_ledger,
+            )
+        else:
+            outline = planner.book_outline(
+                book,
+                arc_entry,
+                prior_book_summary=prior_book_summary,
+                final_ledger=final_ledger,
+            )
         book_title = planner.book_title(
             book,
             arc_entry,
             prior_book_summary=prior_book_summary,
         )
-        for chapter in range(1, config.chapters_per_book + 1):
-            reporter.set_chapter(chapter, config.chapters_per_book)
+        num_chapters = len(outline["chapters"])
+        ledger = final_ledger
+        for chapter in range(1, num_chapters + 1):
+            reporter.set_chapter(chapter, num_chapters)
             prior_summaries: Dict[int, str] = {}
             for prev in range(1, chapter):
                 text = _read_text_if_exists(
@@ -145,14 +169,24 @@ def run_pipeline(
                 if text is not None:
                     prior_summaries[prev] = text
 
+            entry = outline["chapters"][chapter - 1]
+            if config.adaptive_planning:
+                reporter.set_step("plan_chapter")
+                chapter_plan = writer.plan_chapter(
+                    book, chapter, outline, bible, ledger=ledger,
+                    prior_summaries=prior_summaries,
+                )
+                entry = dict(entry, scenes=chapter_plan["scenes"])
+
             reporter.set_step("write_scene")
             chapter_was_cached = state.is_done("write", book, chapter, "chapter")
             text = writer.write_chapter(
                 book,
                 chapter,
-                outline["chapters"][chapter - 1],
+                entry,
                 bible,
                 prior_summaries=prior_summaries,
+                ledger=ledger,
             )
             reporter.add_words(
                 len(text.split()), count_for_rate=not chapter_was_cached
@@ -161,21 +195,20 @@ def run_pipeline(
             reporter.set_step("summarize")
             writer.summarize_chapter(book, chapter)
 
-        reporter.set_step("book_summary")
-        writer.book_summary(book)
-
-        # Ledger fold: one update_ledger call per chapter. Each call folds
-        # the chapter into its own ledger_chNN.json sub-step (is_done
-        # guarded), chaining from the previous chapter's ledger_ch; a
-        # crash mid-fold resumes at the first unfolded chapter with no LLM
-        # calls for the chapters already folded. The last chapter's fold
-        # (final=True) writes the book-level ledger.json and marks the
-        # book-level ledger step done.
-        reporter.set_step("ledger")
-        for chapter in range(1, config.chapters_per_book + 1):
-            writer.update_ledger(
-                book, chapter, final=(chapter == config.chapters_per_book)
+            # Fold this chapter into the continuity ledger right away, so the
+            # next chapter is planned and written from the latest facts. Each
+            # fold is its own resumable sub-step (ledger_chNN.json); the last
+            # chapter's fold also writes the book-level ledger.json.
+            reporter.set_step("ledger")
+            ledger = writer.update_ledger(
+                book,
+                chapter,
+                ledger_before=final_ledger if chapter == 1 else None,
+                final=(chapter == num_chapters),
             )
+
+        reporter.set_step("book_summary")
+        writer.book_summary(book, num_chapters)
 
         _release_model(llm)
         try:
@@ -191,7 +224,9 @@ def run_pipeline(
         finally:
             _release_model(engine)
         reporter.set_step("finalize")
-        finalize_book(state, book, book_title, final_root=Path("final"))
+        finalize_book(
+            state, book, book_title, final_root=Path("final"), num_chapters=num_chapters
+        )
 
     reporter.finish()
 
@@ -238,9 +273,10 @@ def _audio_phase(
             )
         book_title = _read_json(title_path)["title"]
 
-        for chapter in range(1, config.chapters_per_book + 1):
+        num_chapters = _chapter_count(state, config, book)
+        for chapter in range(1, num_chapters + 1):
             if reporter is not None:
-                reporter.set_chapter(chapter, config.chapters_per_book)
+                reporter.set_chapter(chapter, num_chapters)
             script_path = state.step_path("dialogue", book, chapter, "script")
             if not script_path.is_file():
                 raise RuntimeError(
@@ -324,9 +360,33 @@ def write_beats(
     return path
 
 
+def preview_voices(config: Config, state: RunState, engine: Optional[TtsEngine] = None, run=None) -> List[Path]:
+    """Render every character's emotion clips into one MP3 per character."""
+    bible_path = state.step_path("plan", 0, 0, "bible")
+    if not bible_path.is_file():
+        raise RuntimeError("bible.json missing — run the writing phase first")
+    voices = cast_voices(_read_json(bible_path), state)
+    engine = engine or create_engine(config)
+    out_dir = state.root / "series" / "voices" / "preview"
+    mp3s: List[Path] = []
+    try:
+        for wav in engine.preview_voices(voices, out_dir, state.root / "series"):
+            mp3 = wav.with_suffix(".mp3")
+            assemble_chapter(wav, mp3, run=run)
+            mp3s.append(mp3)
+            print(f"Voice preview: {mp3}")
+    finally:
+        _release_model(engine)
+    return mp3s
+
+
 def show_status(state: RunState) -> None:
     """Print one line per pipeline step (done/pending) plus a count line."""
-    steps = state.all_steps()
+    counts = {
+        book: state.book_chapter_count(book) or state.chapters_per_book
+        for book in range(1, (state.num_books or 0) + 1)
+    }
+    steps = state.all_steps(counts)
     done_count = 0
     for phase, book, chapter, step in steps:
         done = state.is_done(phase, book, chapter, step)
@@ -391,6 +451,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="legacy: no effect (combined file removed)",
     )
     sub.add_parser("ping", help="ping the LLM")
+    sub.add_parser(
+        "voices",
+        help="render each character's voice in every emotion to "
+        "output/series/voices/preview/ (optional listening check)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -417,13 +482,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 _release_model(llm)
             return 0
 
+        if args.command == "voices":
+            preview_voices(config, state)
+            return 0
+
         engine = create_engine(config)
         if args.command == "audio":
             dashboard = ProgressDashboard()
             dashboard_url = dashboard.start()
             reporter = ProgressReporter(
                 root=state.root,
-                total_words=config.total_chapters * config.words_per_chapter,
+                total_words=config.total_words,
                 on_update=dashboard.update,
             )
             print(f"Progress dashboard: {dashboard_url}")
@@ -452,7 +521,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         dashboard_url = dashboard.start()
         reporter = ProgressReporter(
             root=state.root,
-            total_words=config.total_chapters * config.words_per_chapter,
+            total_words=config.total_words,
             on_update=dashboard.update,
         )
         print(f"Progress dashboard: {dashboard_url}")

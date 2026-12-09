@@ -9,16 +9,42 @@ validates the values:
 - missing required keys raise :class:`ConfigError`.
 
 ``avoid_phrases`` is optional (style rules the writer must avoid) and
-defaults to an empty tuple.
+defaults to an empty tuple. ``tense`` (default ``"past tense"``),
+``dialogue_share`` (target share of spoken words, default 0.35) and
+``sampling`` (``temperature`` / ``min_p`` / ``repeat_penalty`` for scene
+drafting) are optional too.
+
+Optional sections (nested in YAML, stored flat on the dataclass):
+
+- ``book_length`` switches on **adaptive planning**: the planner picks the
+  number of chapters (``chapters.min``..``chapters.max``) and each chapter's
+  length (``chapter_words.min``..``max``) so a book adds up to
+  ``target_words`` (``per_book`` overrides per book number, within
+  ``tolerance``). ``chapters_per_book`` / ``words_per_chapter`` are then
+  optional and derived (``chapters.max`` / ``chapter_words.typical``).
+  Without ``book_length`` the fixed legacy layout is used.
+- ``planning.outline_review``: critique-and-revise the book outline.
+- ``review``: per-scene checks and revision (``enabled``, ``max_revisions``,
+  ``llm_critique``, ``min_scene_dialogue``, ``filter_max_per_1k``,
+  ``simile_max_per_1k``).
+- ``tts``: emotion labelling and the emotion voice bank (``label_emotions``,
+  ``emotions``, ``narration_emotions``, ``candidates_per_emotion``,
+  ``identity_threshold``, ``low_intensity``, ``emotion_pauses``).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import yaml
+
+from storyai.emotions import (
+    ALL_EMOTIONS,
+    DEFAULT_EMOTIONS,
+    DEFAULT_NARRATION_EMOTIONS,
+)
 
 #: Keys that must be present in the YAML file.
 REQUIRED_KEYS = (
@@ -32,6 +58,48 @@ REQUIRED_KEYS = (
     "pov",
     "llm_model_path",
 )
+#: Required keys that ``book_length`` replaces (adaptive planning).
+_LEGACY_LENGTH_KEYS = ("chapters_per_book", "words_per_chapter")
+
+#: Defaults for the optional ``review`` section.
+DEFAULT_REVIEW: Dict[str, Any] = {
+    "enabled": True,
+    "max_revisions": 1,
+    "llm_critique": True,
+    "min_scene_dialogue": 0.20,
+    "filter_max_per_1k": 3.0,
+    "simile_max_per_1k": 2.5,
+}
+#: Defaults for the optional ``tts`` section.
+DEFAULT_TTS: Dict[str, Any] = {
+    "label_emotions": True,
+    "emotions": list(DEFAULT_EMOTIONS),
+    "narration_emotions": list(DEFAULT_NARRATION_EMOTIONS),
+    "candidates_per_emotion": 4,
+    "identity_threshold": 0.70,
+    "low_intensity": "emotion",
+    "emotion_pauses": True,
+}
+
+
+#: Defaults for the optional prose-quality keys.
+DEFAULT_TENSE = "past tense"
+DEFAULT_DIALOGUE_SHARE = 0.35
+DEFAULT_SAMPLING: Dict[str, float] = {
+    "temperature": 0.8,
+    "min_p": 0.05,
+    "repeat_penalty": 1.05,
+}
+#: Allowed (inclusive) ranges for the ``sampling`` keys.
+_SAMPLING_RANGES: Dict[str, Tuple[float, float]] = {
+    "temperature": (0.0, 2.0),
+    "min_p": (0.0, 1.0),
+    "repeat_penalty": (1.0, 2.0),
+}
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 class ConfigError(Exception):
@@ -54,6 +122,36 @@ class Config:
     llm_context_size: int = 12288
     llm_gpu_layers: int = -1
     avoid_phrases: Tuple[str, ...] = ()
+    tense: str = DEFAULT_TENSE
+    dialogue_share: float = DEFAULT_DIALOGUE_SHARE
+    draft_temperature: float = DEFAULT_SAMPLING["temperature"]
+    draft_min_p: float = DEFAULT_SAMPLING["min_p"]
+    draft_repeat_penalty: float = DEFAULT_SAMPLING["repeat_penalty"]
+    # book_length (adaptive planning); book_target_words == 0 = fixed layout.
+    book_target_words: int = 0
+    book_words_overrides: Tuple[Tuple[int, int], ...] = ()
+    min_chapters: int = 0
+    max_chapters: int = 0
+    chapter_words_min: int = 0
+    chapter_words_max: int = 0
+    length_tolerance: float = 0.10
+    # planning
+    outline_review: bool = True
+    # review
+    review_enabled: bool = DEFAULT_REVIEW["enabled"]
+    max_revisions: int = DEFAULT_REVIEW["max_revisions"]
+    llm_critique: bool = DEFAULT_REVIEW["llm_critique"]
+    min_scene_dialogue: float = DEFAULT_REVIEW["min_scene_dialogue"]
+    filter_max_per_1k: float = DEFAULT_REVIEW["filter_max_per_1k"]
+    simile_max_per_1k: float = DEFAULT_REVIEW["simile_max_per_1k"]
+    # tts
+    label_emotions: bool = DEFAULT_TTS["label_emotions"]
+    tts_emotions: Tuple[str, ...] = DEFAULT_EMOTIONS
+    narration_emotions: Tuple[str, ...] = DEFAULT_NARRATION_EMOTIONS
+    candidates_per_emotion: int = DEFAULT_TTS["candidates_per_emotion"]
+    identity_threshold: float = DEFAULT_TTS["identity_threshold"]
+    low_intensity: str = DEFAULT_TTS["low_intensity"]
+    emotion_pauses: bool = DEFAULT_TTS["emotion_pauses"]
 
     @classmethod
     def load(cls, path: str | Path) -> "Config":
@@ -77,9 +175,18 @@ class Config:
                 "StoryAI uses Qwen3-TTS"
             )
 
-        missing = [key for key in REQUIRED_KEYS if key not in raw]
+        length = _parse_book_length(raw.get("book_length"))
+        required = [
+            key for key in REQUIRED_KEYS
+            if not (length is not None and key in _LEGACY_LENGTH_KEYS)
+        ]
+        missing = [key for key in required if key not in raw]
         if missing:
             raise ConfigError(f"missing required config key(s): {', '.join(missing)}")
+        if length is not None:
+            raw = dict(raw)
+            raw["chapters_per_book"] = length["max_chapters"]
+            raw["words_per_chapter"] = length["typical"]
 
         for key in (
             "premise", "genre", "tone", "audience", "pov", "llm_model_path"
@@ -134,6 +241,69 @@ class Config:
                 "config key 'avoid_phrases' must be a list of strings"
             )
 
+        tense = raw.get("tense", DEFAULT_TENSE)
+        if tense is None:
+            tense = DEFAULT_TENSE
+        if not isinstance(tense, str) or not tense.strip():
+            raise ConfigError("config key 'tense' must be a non-empty string")
+
+        dialogue_share = raw.get("dialogue_share", DEFAULT_DIALOGUE_SHARE)
+        if not _is_number(dialogue_share) or not 0.0 <= dialogue_share <= 0.9:
+            raise ConfigError(
+                "config key 'dialogue_share' must be a number between 0 and 0.9, "
+                f"got {dialogue_share!r}"
+            )
+
+        sampling_raw = raw.get("sampling") or {}
+        if not isinstance(sampling_raw, dict):
+            raise ConfigError("config key 'sampling' must be a mapping")
+        unknown = sorted(set(sampling_raw) - set(DEFAULT_SAMPLING))
+        if unknown:
+            raise ConfigError(
+                f"unknown sampling key(s): {', '.join(unknown)}; allowed: "
+                + ", ".join(DEFAULT_SAMPLING)
+            )
+        sampling = dict(DEFAULT_SAMPLING)
+        for key, value in sampling_raw.items():
+            low, high = _SAMPLING_RANGES[key]
+            if not _is_number(value) or not low <= value <= high:
+                raise ConfigError(
+                    f"config key 'sampling.{key}' must be a number between "
+                    f"{low} and {high}, got {value!r}"
+                )
+            sampling[key] = float(value)
+
+        planning = _section(raw, "planning", {"outline_review": True})
+        outline_review = _flag(planning, "planning.outline_review")
+        review = _section(raw, "review", DEFAULT_REVIEW)
+        tts = _section(raw, "tts", DEFAULT_TTS)
+        emotions = _emotion_list(tts["emotions"], "tts.emotions")
+        if "neutral" not in emotions:
+            emotions = ("neutral",) + emotions
+        narration_emotions = _emotion_list(
+            tts["narration_emotions"], "tts.narration_emotions"
+        )
+        stray = [e for e in narration_emotions if e not in emotions]
+        if stray:
+            raise ConfigError(
+                "tts.narration_emotions must be a subset of tts.emotions; "
+                f"not in tts.emotions: {', '.join(stray)}"
+            )
+        if tts["low_intensity"] not in ("emotion", "neutral"):
+            raise ConfigError("tts.low_intensity must be 'emotion' or 'neutral'")
+
+        length_fields: Dict[str, Any] = {}
+        if length is not None:
+            length_fields = {
+                "book_target_words": length["target_words"],
+                "book_words_overrides": length["per_book"],
+                "min_chapters": length["min_chapters"],
+                "max_chapters": length["max_chapters"],
+                "chapter_words_min": length["min"],
+                "chapter_words_max": length["max"],
+                "length_tolerance": length["tolerance"],
+            }
+
         return cls(
             premise=raw["premise"],
             genre=raw["genre"],
@@ -147,12 +317,84 @@ class Config:
             llm_context_size=llm_context_size,
             llm_gpu_layers=llm_gpu_layers,
             avoid_phrases=tuple(avoid_phrases),
+            tense=tense.strip(),
+            dialogue_share=float(dialogue_share),
+            draft_temperature=sampling["temperature"],
+            draft_min_p=sampling["min_p"],
+            draft_repeat_penalty=sampling["repeat_penalty"],
+            outline_review=outline_review,
+            review_enabled=_flag(review, "review.enabled", "enabled"),
+            max_revisions=_int(review, "max_revisions", "review.max_revisions", 0, 5),
+            llm_critique=_flag(review, "review.llm_critique", "llm_critique"),
+            min_scene_dialogue=_float(review, "min_scene_dialogue", "review.min_scene_dialogue", 0.0, 0.9),
+            filter_max_per_1k=_float(review, "filter_max_per_1k", "review.filter_max_per_1k", 0.0, 100.0),
+            simile_max_per_1k=_float(review, "simile_max_per_1k", "review.simile_max_per_1k", 0.0, 100.0),
+            label_emotions=_flag(tts, "tts.label_emotions", "label_emotions"),
+            tts_emotions=emotions,
+            narration_emotions=narration_emotions,
+            candidates_per_emotion=_int(tts, "candidates_per_emotion", "tts.candidates_per_emotion", 1, 12),
+            identity_threshold=_float(tts, "identity_threshold", "tts.identity_threshold", 0.0, 1.0),
+            low_intensity=tts["low_intensity"],
+            emotion_pauses=_flag(tts, "tts.emotion_pauses", "emotion_pauses"),
+            **length_fields,
         )
 
+    @property
+    def adaptive_planning(self) -> bool:
+        """True when ``book_length`` is set: the planner sizes each book."""
+        return self.book_target_words > 0
+
+    def target_words_for_book(self, book: int) -> int:
+        """Word budget for *book* (adaptive planning), else the fixed total."""
+        if not self.adaptive_planning:
+            return self.chapters_per_book * self.words_per_chapter
+        return dict(self.book_words_overrides).get(book, self.book_target_words)
+
     def to_dict(self) -> Dict[str, Any]:
-        """Return the config as a plain dict (YAML-friendly)."""
+        """Return the config as a plain dict, in the nested YAML shape ``load`` reads."""
         data = asdict(self)
         data["avoid_phrases"] = list(self.avoid_phrases)
+        data["sampling"] = {
+            "temperature": data.pop("draft_temperature"),
+            "min_p": data.pop("draft_min_p"),
+            "repeat_penalty": data.pop("draft_repeat_penalty"),
+        }
+        length_keys = (
+            "book_target_words", "book_words_overrides", "min_chapters",
+            "max_chapters", "chapter_words_min", "chapter_words_max",
+            "length_tolerance",
+        )
+        length = {key: data.pop(key) for key in length_keys}
+        if self.adaptive_planning:
+            data["book_length"] = {
+                "target_words": length["book_target_words"],
+                "per_book": {book: words for book, words in self.book_words_overrides},
+                "chapters": {"min": length["min_chapters"], "max": length["max_chapters"]},
+                "chapter_words": {
+                    "min": length["chapter_words_min"],
+                    "typical": self.words_per_chapter,
+                    "max": length["chapter_words_max"],
+                },
+                "tolerance": length["length_tolerance"],
+            }
+        data["planning"] = {"outline_review": data.pop("outline_review")}
+        data["review"] = {
+            "enabled": data.pop("review_enabled"),
+            "max_revisions": data.pop("max_revisions"),
+            "llm_critique": data.pop("llm_critique"),
+            "min_scene_dialogue": data.pop("min_scene_dialogue"),
+            "filter_max_per_1k": data.pop("filter_max_per_1k"),
+            "simile_max_per_1k": data.pop("simile_max_per_1k"),
+        }
+        data["tts"] = {
+            "label_emotions": data.pop("label_emotions"),
+            "emotions": list(data.pop("tts_emotions")),
+            "narration_emotions": list(data.pop("narration_emotions")),
+            "candidates_per_emotion": data.pop("candidates_per_emotion"),
+            "identity_threshold": data.pop("identity_threshold"),
+            "low_intensity": data.pop("low_intensity"),
+            "emotion_pauses": data.pop("emotion_pauses"),
+        }
         return data
 
     def dump(self, path: str | Path) -> None:
@@ -164,5 +406,155 @@ class Config:
 
     @property
     def total_chapters(self) -> int:
-        """Total number of chapters across the whole series."""
-        return self.num_books * self.chapters_per_book
+        """Total (or, with adaptive planning, estimated) chapters in the series."""
+        if not self.adaptive_planning:
+            return self.num_books * self.chapters_per_book
+        return sum(
+            max(self.min_chapters, min(self.max_chapters, round(
+                self.target_words_for_book(book) / self.words_per_chapter
+            )))
+            for book in range(1, self.num_books + 1)
+        )
+
+    @property
+    def total_words(self) -> int:
+        """Planned words across the whole series."""
+        return sum(
+            self.target_words_for_book(book) for book in range(1, self.num_books + 1)
+        )
+
+
+# ---------------------------------------------------------------------------
+# Section helpers
+# ---------------------------------------------------------------------------
+
+
+def _section(raw: Dict[str, Any], name: str, defaults: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge an optional nested section with its defaults, rejecting unknown keys."""
+    value = raw.get(name)
+    if value is None:
+        value = {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"config key {name!r} must be a mapping")
+    unknown = sorted(set(value) - set(defaults))
+    if unknown:
+        raise ConfigError(
+            f"unknown {name} key(s): {', '.join(unknown)}; allowed: "
+            + ", ".join(defaults)
+        )
+    merged = dict(defaults)
+    merged.update(value)
+    return merged
+
+
+def _flag(section: Dict[str, Any], label: str, key: Optional[str] = None) -> bool:
+    value = section[key or label.split(".")[-1]]
+    if not isinstance(value, bool):
+        raise ConfigError(f"config key {label!r} must be true or false")
+    return value
+
+
+def _int(section: Dict[str, Any], key: str, label: str, low: int, high: int) -> int:
+    value = section[key]
+    if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+        raise ConfigError(
+            f"config key {label!r} must be an integer between {low} and {high}, got {value!r}"
+        )
+    return value
+
+
+def _float(section: Dict[str, Any], key: str, label: str, low: float, high: float) -> float:
+    value = section[key]
+    if not _is_number(value) or not low <= value <= high:
+        raise ConfigError(
+            f"config key {label!r} must be a number between {low} and {high}, got {value!r}"
+        )
+    return float(value)
+
+
+def _emotion_list(value: Any, label: str) -> Tuple[str, ...]:
+    if not isinstance(value, list) or not value or not all(isinstance(v, str) for v in value):
+        raise ConfigError(f"config key {label!r} must be a non-empty list of emotion names")
+    names = tuple(dict.fromkeys(v.strip().casefold() for v in value))
+    unknown = [name for name in names if name not in ALL_EMOTIONS]
+    if unknown:
+        raise ConfigError(
+            f"unknown emotion(s) in {label}: {', '.join(unknown)}; known: "
+            + ", ".join(ALL_EMOTIONS)
+        )
+    return names
+
+
+def _positive_int(value: Any, label: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ConfigError(f"config key {label!r} must be a positive integer, got {value!r}")
+    return value
+
+
+def _parse_book_length(value: Any) -> Optional[Dict[str, Any]]:
+    """Validate the optional ``book_length`` section (adaptive planning)."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ConfigError("config key 'book_length' must be a mapping")
+    allowed = {"target_words", "per_book", "chapters", "chapter_words", "tolerance"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise ConfigError(f"unknown book_length key(s): {', '.join(unknown)}")
+    if "target_words" not in value:
+        raise ConfigError("book_length.target_words is required")
+    target = _positive_int(value["target_words"], "book_length.target_words")
+
+    per_book_raw = value.get("per_book") or {}
+    if not isinstance(per_book_raw, dict):
+        raise ConfigError("book_length.per_book must map book numbers to word counts")
+    per_book = []
+    for book, words in sorted(per_book_raw.items(), key=lambda item: int(item[0])):
+        try:
+            book_num = int(book)
+        except (TypeError, ValueError):
+            raise ConfigError(f"book_length.per_book key {book!r} must be a book number") from None
+        per_book.append((
+            _positive_int(book_num, "book_length.per_book book"),
+            _positive_int(words, f"book_length.per_book.{book}"),
+        ))
+
+    chapters = value.get("chapters") or {}
+    if not isinstance(chapters, dict):
+        raise ConfigError("book_length.chapters must be a mapping with min and max")
+    min_ch = _positive_int(chapters.get("min", 12), "book_length.chapters.min")
+    max_ch = _positive_int(chapters.get("max", 40), "book_length.chapters.max")
+    if min_ch > max_ch:
+        raise ConfigError("book_length.chapters.min must not exceed chapters.max")
+    if max_ch > 99:
+        raise ConfigError("book_length.chapters.max must be at most 99")
+
+    words = value.get("chapter_words") or {}
+    if not isinstance(words, dict):
+        raise ConfigError("book_length.chapter_words must be a mapping")
+    typical = _positive_int(words.get("typical", 3000), "book_length.chapter_words.typical")
+    low = _positive_int(words.get("min", max(1, typical // 2)), "book_length.chapter_words.min")
+    high = _positive_int(words.get("max", typical * 2), "book_length.chapter_words.max")
+    if not low <= typical <= high:
+        raise ConfigError("book_length.chapter_words must satisfy min <= typical <= max")
+
+    tolerance = value.get("tolerance", 0.10)
+    if not _is_number(tolerance) or not 0.0 <= tolerance <= 0.5:
+        raise ConfigError("book_length.tolerance must be a number between 0 and 0.5")
+
+    for book, words_for_book in [(0, target)] + per_book:
+        if words_for_book < min_ch * low or words_for_book > max_ch * high:
+            raise ConfigError(
+                f"book_length: {words_for_book} words cannot be split into "
+                f"{min_ch}-{max_ch} chapters of {low}-{high} words"
+            )
+    return {
+        "target_words": target,
+        "per_book": tuple(per_book),
+        "min_chapters": min_ch,
+        "max_chapters": max_ch,
+        "typical": typical,
+        "min": low,
+        "max": high,
+        "tolerance": float(tolerance),
+    }

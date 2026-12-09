@@ -1,10 +1,12 @@
-# BookForge configuration — example values, edit to taste.
+# StoryAI configuration — example values, edit to taste.
 #
 # Phase 1 loads a local GGUF model with llama.cpp. Phase 2 uses Qwen3-TTS.
 #
-# All required keys: premise, genre, tone, audience, num_books,
-# chapters_per_book, words_per_chapter, pov, llm_model_path.
-# `avoid_phrases` is optional (style rules the writer must avoid).
+# Required keys: premise, genre, tone, audience, num_books, pov,
+# llm_model_path, and either `book_length` (the planner sizes each book)
+# or the fixed layout `chapters_per_book` + `words_per_chapter`.
+# Optional: `avoid_phrases`, `tense`, `dialogue_share`, `sampling`,
+# `planning`, `review`, `tts` (see README.md).
 #
 # Per-book finalization: after each book is voiced, its chapter MP3s
 # are moved to `final/<book-title>/` and the book's work tree under
@@ -48,28 +50,69 @@ tone: >-
   Use contractions (I'm, don't, can't). No fancy vocabulary, no poetic or
   literary phrasing, no metaphors or similes unless they are quick and
   everyday. Do not describe scenery, light, smells, or sounds in long
-  passages; give at most one short detail, then get back to what Daniel
-  thinks and does. Show action and reactions directly. Jokes should be
-  blunt and easy to follow.
+  passages; give at most one short detail, then get back to what happens.
+  Show action and reactions directly. Jokes should be blunt and easy to
+  follow.
 audience: adult readers of LitRPG and progression fantasy who enjoy irreverent,
   edgy humor, bizarre situations, and clear, accessible prose
 num_books: 3
-chapters_per_book: 24
-words_per_chapter: 3000
+# The planner picks how many chapters each book has and how long each one
+# is (fights short, set pieces longer), so the book adds up to its budget.
+book_length:
+  target_words: 72000
+  per_book:
+    3: 85000          # the finale can run longer
+  chapters: {min: 18, max: 32}
+  chapter_words: {min: 1200, typical: 3000, max: 5000}
+  tolerance: 0.10
 pov: >-
-  Strict first-person narration in Daniel Hayes's voice. Daniel tells the story
-  as "I" and "me," like he is talking to a friend. Stay inside Daniel's head
-  at all times. Most of the text should be what Daniel thinks, feels, notices,
-  assumes, complains about, and worries about, in his own simple words. React
-  to everything through his opinions and jokes instead of describing it like a
-  neutral narrator. Do NOT use a distant narrator voice, scene-setting
-  descriptions, or summaries of what "the group" or "the room" felt. Keep the
-  narration within what Daniel sees, hears, thinks, remembers, or can
-  reasonably infer. Never switch to another character's private thoughts or
-  to events Daniel cannot perceive. Write Daniel's thoughts as plain
-  sentences in the narration ("This is bad. Really bad.") with no quotation
-  marks and no italics, and use quotation marks ONLY for words that are spoken
-  out loud by a character.
+  Strict first person, in Daniel Hayes's voice. Daniel tells the story as "I"
+  and "me," like he is talking to a friend. He tells what happens and what he
+  does; his attitude shows in his word choice, his jokes, and what he says out
+  loud. Keep his thoughts short: usually one line, often a blunt judgment or a
+  joke, and then the story moves on. Every thought should lead to an action or
+  a spoken line within two sentences. Don't explain a feeling after showing it,
+  don't repeat a feeling he already had in this scene, and don't stop the
+  action to reflect. Longer reflection (one short paragraph at most) is only
+  for quiet moments after something big happens, and it ends with Daniel
+  deciding what to do next. Let other characters push the scene with their own
+  goals, arguments, and choices. Write thoughts as plain narration with no
+  "I thought", no quotation marks, and no italics. Avoid filter phrases like
+  "I felt", "I saw", "I realized", "I could feel": just state the thing.
+  Use quotation marks ONLY for words spoken out loud. Never report another
+  character's private thoughts or events Daniel cannot perceive.
+tense: past tense
+# Target share of words spoken out loud (book average, 0-1). Used in the
+# scene prompt and by `python -m storyai.metrics`.
+dialogue_share: 0.35
+# Sampling for scene drafting. min_p trims unlikely tokens so a higher
+# temperature stays coherent; repeat_penalty mildly discourages verbal tics.
+sampling:
+  temperature: 0.8
+  min_p: 0.05
+  repeat_penalty: 1.05
+planning:
+  outline_review: true      # an editor pass critiques and revises each outline
+# Each scene is checked (banned phrases, filter words, similes, dialogue share,
+# repetition, length) and, with llm_critique, read by an editor prompt; a
+# failing scene is revised once and the revision kept only if it is better.
+review:
+  enabled: true
+  max_revisions: 1
+  llm_critique: true
+  min_scene_dialogue: 0.20  # flag action scenes below this; quiet scenes are exempt
+  filter_max_per_1k: 3.0    # "I felt / I saw / I realized" per 1000 words
+  simile_max_per_1k: 2.5    # "like a" per 1000 words
+# Every line gets an emotion and intensity; each character gets a reference
+# clip per emotion that is checked to still sound like them.
+tts:
+  label_emotions: true
+  emotions: [neutral, amused, excited, angry, annoyed, scared, sad, sarcastic, tense, whisper, shout]
+  narration_emotions: [neutral, tense, amused]
+  candidates_per_emotion: 4
+  identity_threshold: 0.70
+  low_intensity: emotion    # emotion | neutral
+  emotion_pauses: true
 llm_model_path: "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf"
 llm_context_size: 12288
 llm_gpu_layers: -1
@@ -82,6 +125,7 @@ avoid_phrases:
   - "sent a shiver down my spine"
   - "the air was thick with"
   - "a breath I didn't know I was holding"
+  - "let out a breath"
   - "a mix of"
   - "a symphony of"
   - "orbs"

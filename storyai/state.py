@@ -55,8 +55,11 @@ _STEP_TEMPLATES: Dict[Tuple[str, str], str] = {
     ("plan", "bible"): "series/bible.json",
     ("plan", "arc"): "series/arc.json",
     ("audio", "voices"): "series/voices.json",
+    ("plan", "book_plan"): "book_{book:02d}/book_plan.json",
+    ("plan", "outline_draft"): "book_{book:02d}/outline_draft.json",
     ("plan", "outline"): "book_{book:02d}/outline.json",
     ("plan", "title"): "book_{book:02d}/title.json",
+    ("write", "plan"): "book_{book:02d}/chapters/chapter_{chapter:02d}.plan.json",
     ("write", "chapter"): "book_{book:02d}/chapters/chapter_{chapter:02d}.md",
     ("write", "summary"): "book_{book:02d}/chapters/chapter_{chapter:02d}.summary.md",
     ("dialogue", "script"): "book_{book:02d}/scripts/chapter_{chapter:02d}.script.json",
@@ -236,8 +239,33 @@ class RunState:
     # Enumeration
     # ------------------------------------------------------------------
 
-    def all_steps(self) -> List[Tuple[str, int, int, str]]:
+    def book_chapter_count(self, book: int) -> Optional[int]:
+        """Chapters in *book*: from its outline when written, else the configured count.
+
+        With adaptive planning the outline decides how many chapters a book
+        has, so the outline (when it exists) is the source of truth.
+        """
+        try:
+            path = self.step_path("plan", book, 0, "outline")
+        except ValueError:
+            return self.chapters_per_book
+        if path.is_file():
+            try:
+                outline = json.loads(path.read_text(encoding="utf-8"))
+                chapters = outline.get("chapters") if isinstance(outline, dict) else None
+                if isinstance(chapters, list) and chapters:
+                    return len(chapters)
+            except (OSError, json.JSONDecodeError):
+                pass
+        return self.chapters_per_book
+
+    def all_steps(
+        self, chapter_counts: Optional[Dict[int, int]] = None
+    ) -> List[Tuple[str, int, int, str]]:
         """All steps of a full run in pipeline order.
+
+        *chapter_counts* maps book numbers to their chapter count (adaptive
+        planning); books not in it use ``chapters_per_book``.
 
         Series planning first, then per book: outline, title, per-chapter
         (chapter, summary, script, ledger_ch, synth, mp3), then book
@@ -254,10 +282,11 @@ class RunState:
             ("plan", 0, 0, "arc"),
             ("audio", 0, 0, "voices"),
         ]
+        counts = chapter_counts or {}
         for book in range(1, self.num_books + 1):
             steps.append(("plan", book, 0, "outline"))
             steps.append(("plan", book, 0, "title"))
-            for chapter in range(1, self.chapters_per_book + 1):
+            for chapter in range(1, counts.get(book, self.chapters_per_book) + 1):
                 steps.extend(
                     [
                         ("write", book, chapter, "chapter"),

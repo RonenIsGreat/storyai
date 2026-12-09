@@ -44,7 +44,11 @@ def sanitize_title(title: str) -> str:
 
 
 def finalize_book(
-    state: RunState, book: int, book_title: str, final_root: Path | str = "final"
+    state: RunState,
+    book: int,
+    book_title: str,
+    final_root: Path | str = "final",
+    num_chapters: int | None = None,
 ) -> Path:
     """Finalize *book*: move its chapter MP3s to ``final/<slug>/`` and reset it.
 
@@ -53,7 +57,8 @@ def finalize_book(
     1. If the book is already finalized (receipt artifact + state key),
        return the receipt's stored final path — idempotent resume.
     2. Verify every ``chapter_01..NN.mp3`` exists under the book's
-       ``audio/`` dir (NN from ``state.chapters_per_book``); a missing
+       ``audio/`` dir (NN = *num_chapters*, else the book's outline
+       chapter count, else ``state.chapters_per_book``); a missing
        file raises :class:`AssemblyError` listing ALL missing files,
        before anything is moved.
     3. Create ``final/<slug>/`` (``final_root`` defaults to ``"final"``);
@@ -70,7 +75,8 @@ def finalize_book(
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         return Path(receipt["final"])
 
-    num_chapters = state.chapters_per_book
+    if num_chapters is None:
+        num_chapters = state.book_chapter_count(book)
     if num_chapters is None:
         raise ValueError("finalize_book needs chapters_per_book to be known")
     audio_dir = state.step_path("audio", book, 1, "mp3").parent

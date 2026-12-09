@@ -29,6 +29,9 @@ def make_config(tmp_path: Path) -> Config:
         words_per_chapter=200,
         pov="first person",
         llm_model_path="C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
+        # Scene review and emotion labelling have their own tests.
+        review_enabled=False,
+        label_emotions=False,
     )
 
 
@@ -69,6 +72,8 @@ LEDGER = {
     "injuries": [],
     "items": ["a lantern"],
     "relationships": ["Mara trusts Oss"],
+    "open_threads": ["Who opened the gate?"],
+    "used_bits": ["the lantern that won't stay lit"],
 }
 EMPTY_LEDGER = {key: [] for key in LEDGER}
 LEDGER_DELTA = {"add": LEDGER, "remove": EMPTY_LEDGER}
@@ -107,14 +112,10 @@ def complete_json_side_effect(prompt, *args, **kwargs):
 
 def complete_side_effect(prompt, *args, **kwargs):
     if "Write this scene:" in prompt:
-        match = re.search(r"For narration, speaker must be exactly '([^']+)'", prompt)
-        speaker = match.group(1) if match else "narrator"
-        return json.dumps({"blocks": [{
-            "kind": "narration", "speaker": speaker,
-            "text": "Mara walked through the dark streets, breathing hard.",
-            "break_before": True,
-            "emotion": "tense, breathless",
-        }]})
+        return (
+            "I walked through the dark streets, breathing hard.\n\n"
+            '[Oss] "You should not be out here," Oss said.'
+        )
     if "Summarize the following chapter" in prompt:
         return "Mara fled through the city."
     if "one-paragraph summary of the whole book" in prompt:
@@ -183,7 +184,7 @@ def install_finalize_stub(monkeypatch, events):
     moved (idempotent reruns).
     """
 
-    def finalize_stub(state, book, book_title, final_root="final"):
+    def finalize_stub(state, book, book_title, final_root="final", num_chapters=None):
         events.append(("finalize", book))
         audio_dir = state.step_path("audio", book, 1, "mp3").parent
         mp3s = []

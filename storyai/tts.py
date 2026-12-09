@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import io
 import logging
 import gc
+import math
+import re
 import wave
 import warnings
 from array import array
@@ -14,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from storyai.state import RunState, atomic_write
-from storyai.emotions import REFERENCE_TEXT, normalize_emotion
+from storyai.emotions import EMOTION_DIRECTIONS, REFERENCE_TEXT, normalize_emotion, to_intensity
 from storyai.voices import TtsEngine
 
 __all__ = [
@@ -43,6 +46,15 @@ QWEN_BASE_MODEL_ID = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 #: Transcript paired with every dynamically designed expressive reference clip.
 QWEN_REFERENCE_TEXT = REFERENCE_TEXT
 QWEN_VOICE_DESIGN_CACHE_VERSION = 3
+#: Version of the emotion voice bank recipe (bump to rebuild emotion clips).
+EMOTION_BANK_VERSION = 1
+
+#: Shorter pause before lines in fast, heated moments; longer after sad ones.
+_FAST_EMOTIONS = {"angry", "excited", "scared", "shout", "tense"}
+_FAST_PAUSE_MS = 180
+_SLOW_PAUSE_MS = 550
+#: Speaking rate used by the duration sanity check (words per second).
+_WORDS_PER_SECOND = 2.6
 
 
 def _cache_fingerprint(value: Any) -> str:
@@ -79,9 +91,68 @@ def _segment_fingerprint(engine: str, segment: dict, voices: Dict[str, dict]) ->
         "speaker": speaker,
         "voice": voices.get(speaker),
     }
+    emotion = normalize_emotion(segment.get("emotion"))
+    if emotion != "neutral":
+        payload["emotion"] = emotion
+        payload["intensity"] = to_intensity(segment.get("intensity"))
     if engine == "Qwen3TtsEngine":
         payload["voice_design_version"] = QWEN_VOICE_DESIGN_CACHE_VERSION
+        if emotion != "neutral":
+            payload["emotion_bank_version"] = EMOTION_BANK_VERSION
     return _cache_fingerprint(payload)
+
+
+def _accepts_intensity(method: Any) -> bool:
+    try:
+        return "intensity" in inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _pause_before(previous: Optional[dict], segment: dict, base_ms: int) -> int:
+    """Pause before *segment*: shorter in heated exchanges, longer after sad lines."""
+    if previous is not None and normalize_emotion(previous.get("emotion")) == "sad":
+        return max(base_ms, _SLOW_PAUSE_MS)
+    if normalize_emotion(segment.get("emotion")) in _FAST_EMOTIONS and (
+        previous is None or normalize_emotion(previous.get("emotion")) in _FAST_EMOTIONS
+    ):
+        return min(base_ms, _FAST_PAUSE_MS)
+    return base_ms
+
+
+def _cosine(a: List[float], b: List[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return dot / norm if norm else 0.0
+
+
+def _to_floats(vector: Any) -> List[float]:
+    """Flatten a tensor / array / list speaker embedding to plain floats."""
+    for attr in ("detach", "cpu", "float"):
+        method = getattr(vector, attr, None)
+        if callable(method):
+            try:
+                vector = method()
+            except TypeError:
+                pass
+    tolist = getattr(vector, "tolist", None)
+    if callable(tolist):
+        vector = tolist()
+    flat: List[float] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                walk(item)
+        else:
+            flat.append(float(value))
+
+    walk(vector)
+    return flat
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-") or "voice"
 
 
 class _PadTokenNoticeFilter(logging.Filter):
@@ -132,11 +203,17 @@ def _synthesize_cached_segment(
             reporter.begin_work_unit(units)
         synthesize_segment = getattr(engine, "synthesize_segment", None)
         if callable(synthesize_segment):
+            extra = (
+                {"intensity": to_intensity(segment.get("intensity"))}
+                if _accepts_intensity(synthesize_segment)
+                else {}
+            )
             synthesize_segment(
                 segment["text"],
                 segment["speaker"],
                 seg_path,
                 normalize_emotion(segment.get("emotion")),
+                **extra,
             )
         else:
             engine.synthesize(segment["text"], segment["speaker"], seg_path)
@@ -217,14 +294,20 @@ def _write_wav(path: Path, frames: bytes) -> None:
 
 
 class Qwen3TtsEngine(TtsEngine):
-    """Qwen3-TTS using one stable VoiceDesign reference per character.
+    """Qwen3-TTS with a neutral identity clip and an emotion bank per character.
 
     One neutral identity clip is designed lazily per character and cached
-    under the series dir (default ``output/series/voices/``); every line is
-    synthesized by the Base clone model against that same clip. This keeps
-    timbre and speaker identity stable across line-level emotion cues. Qwen's
-    Base clone API does not expose a natural-language emotion instruction;
-    emotion is therefore conveyed only by the line's text and punctuation.
+    under the series dir (default ``output/series/voices/``). Qwen's Base
+    clone model has no emotion instruction, but it copies the delivery of
+    its reference clip, so the engine also keeps an **emotion voice bank**:
+    for each character and palette emotion, VoiceDesign renders a few
+    candidate clips (the character's description plus the emotion
+    direction) and the candidate whose speaker embedding is closest to the
+    neutral clip is kept, if it passes ``identity_threshold``. Otherwise
+    that emotion falls back to the neutral clip (recorded, so it isn't
+    retried every run). Each line is then cloned from the clip for its
+    speaker and emotion. Clips live under
+    ``voices/<character-slug>/<emotion>.wav``.
     ``voices`` is the cast mapping
     from ``storyai.voices.cast_voices`` (``{name: {"qwen3_voice",
     "description"}}``); it may be passed
@@ -250,6 +333,8 @@ class Qwen3TtsEngine(TtsEngine):
         self._progress_reporter: Optional[Any] = None
         self._voice_position: Dict[str, int] = {}
         self._voice_total = 0
+        self._clone_prompts: Dict[str, Any] = {}
+        self._embeddings: Dict[str, List[float]] = {}
 
     def set_progress_reporter(self, reporter: Any) -> None:
         self._progress_reporter = reporter
@@ -260,6 +345,7 @@ class Qwen3TtsEngine(TtsEngine):
             return
         self._model = None
         self._voice_model = None
+        self._clone_prompts = {}
         gc.collect()
         try:
             import torch
@@ -381,14 +467,164 @@ class Qwen3TtsEngine(TtsEngine):
         """
         self.synthesize_segment(text, voice_ref, out_path, "neutral")
 
-    def synthesize_segment(
-        self, text: str, voice_ref: str, out_path: Path, emotion: str = "neutral"
-    ) -> None:
-        """Synthesize a line against the speaker's stable identity reference.
+    # ------------------------------------------------------------------
+    # Emotion voice bank
+    # ------------------------------------------------------------------
 
-        ``emotion`` is retained in the engine interface for script/cache
-        compatibility. Qwen3-TTS Base has no emotion instruction input, so
-        the line's semantic content and punctuation provide its delivery cues.
+    def _setting(self, name: str, default: Any) -> Any:
+        value = getattr(self.config, name, default)
+        return default if value is None or type(value).__name__ == "Mock" else value
+
+    def _series_root(self) -> Path:
+        return self._series_dir if self._series_dir is not None else Path("output") / "series"
+
+    def _embedding(self, audio: Any, key: Optional[str] = None) -> Optional[List[float]]:
+        """Speaker embedding from Qwen's own speaker encoder, or ``None``."""
+        if key is not None and key in self._embeddings:
+            return self._embeddings[key]
+        create = getattr(self._model, "create_voice_clone_prompt", None)
+        if not callable(create):
+            return None
+        try:
+            items = create(ref_audio=audio, x_vector_only_mode=True)
+            item = items[0] if isinstance(items, (list, tuple)) else items
+            vector = _to_floats(getattr(item, "ref_spk_embedding"))
+        except Exception:  # noqa: BLE001 - optional capability; fall back to neutral
+            return None
+        if not vector:
+            return None
+        if key is not None:
+            self._embeddings[key] = vector
+        return vector
+
+    def _emotion_clip(self, entry: dict, voice_ref: str, emotion: str) -> tuple[Path, str]:
+        """(clip, transcript) to clone *emotion* lines from for this character."""
+        neutral = self._ensure_reference_clip(entry, voice_ref)
+        emotion = normalize_emotion(emotion)
+        palette = tuple(self._setting("tts_emotions", tuple(EMOTION_DIRECTIONS)))
+        if emotion == "neutral" or emotion not in EMOTION_DIRECTIONS or emotion not in palette:
+            return neutral, QWEN_REFERENCE_TEXT
+        direction, line = EMOTION_DIRECTIONS[emotion]
+        candidates = int(self._setting("candidates_per_emotion", 4))
+        threshold = float(self._setting("identity_threshold", 0.70))
+        bank = self._series_root() / "voices" / _slug(voice_ref)
+        clip = bank / f"{emotion}.wav"
+        fallback = bank / f"{emotion}.fallback.json"
+        fingerprint = _cache_fingerprint(
+            {
+                "voice_ref": voice_ref,
+                "description": entry.get("description", ""),
+                "emotion": emotion,
+                "direction": direction,
+                "line": line,
+                "candidates": candidates,
+                "threshold": threshold,
+                "bank_version": EMOTION_BANK_VERSION,
+                "voice_identity_version": QWEN_VOICE_DESIGN_CACHE_VERSION,
+            }
+        )
+        if _cache_matches(clip, fingerprint):
+            return clip, line
+        try:
+            if json.loads(fallback.read_text(encoding="utf-8")).get("fingerprint") == fingerprint:
+                return neutral, QWEN_REFERENCE_TEXT
+        except (OSError, json.JSONDecodeError, AttributeError):
+            pass
+
+        self._load_models()
+        _report_progress(self, f"Building {emotion} voice for {voice_ref}…")
+        reference = self._embedding(str(neutral), key=str(neutral))
+        best: Optional[tuple[float, List[float], int]] = None
+        if reference is not None:
+            for _ in range(candidates):
+                wavs, sr = self._voice_model.generate_voice_design(
+                    text=line,
+                    language="English",
+                    instruct=(
+                        f"{entry['description']}. Performance: {direction}. "
+                        "Keep exactly the same voice identity as this character's "
+                        "normal speaking voice: same gender, age, accent, pitch "
+                        "range and vocal texture."
+                    ),
+                )
+                samples = [float(sample) for sample in wavs[0]]
+                vector = self._embedding((wavs[0], sr))
+                if vector is None:
+                    continue
+                score = _cosine(reference, vector)
+                if best is None or score > best[0]:
+                    if sr != SAMPLE_RATE:
+                        samples = _resample(samples, sr, SAMPLE_RATE)
+                    best = (score, samples, sr)
+        if best is None or best[0] < threshold:
+            atomic_write(
+                fallback,
+                json.dumps(
+                    {
+                        "fingerprint": fingerprint,
+                        "best_similarity": None if best is None else round(best[0], 4),
+                        "threshold": threshold,
+                    }
+                )
+                + "\n",
+            )
+            return neutral, QWEN_REFERENCE_TEXT
+        _write_wav(clip, _samples_to_pcm16(best[1]))
+        _write_cache_record(clip, fingerprint)
+        return clip, line
+
+    def _clone(self, text: str, clip: Path, ref_text: str) -> tuple[List[float], int]:
+        """Clone *text* from *clip*, reusing the clip's prepared clone prompt."""
+        create = getattr(self._model, "create_voice_clone_prompt", None)
+        prompt = None
+        if callable(create):
+            key = f"{clip}|{ref_text}"
+            prompt = self._clone_prompts.get(key)
+            if prompt is None:
+                try:
+                    prompt = create(ref_audio=str(clip), ref_text=ref_text)
+                except Exception:  # noqa: BLE001 - fall back to per-call reference
+                    prompt = None
+                if prompt is not None:
+                    self._clone_prompts[key] = prompt
+        if prompt is not None:
+            wavs, sr = self._model.generate_voice_clone(
+                text=text, language="English", voice_clone_prompt=prompt
+            )
+        else:
+            wavs, sr = self._model.generate_voice_clone(
+                text=text,
+                language="English",
+                ref_audio=str(clip),
+                ref_text=ref_text,
+            )
+        samples = [float(sample) for sample in wavs[0]]
+        if sr != SAMPLE_RATE:
+            samples = _resample(samples, sr, SAMPLE_RATE)
+        return samples, SAMPLE_RATE
+
+    @staticmethod
+    def _duration_ok(text: str, samples: List[float]) -> bool:
+        """Catch garbled or cut-off output: audio far longer/shorter than the text."""
+        words = max(1, len(text.split()))
+        expected = max(1.0, words / _WORDS_PER_SECOND)
+        actual = len(samples) / SAMPLE_RATE
+        return expected * 0.25 <= actual <= expected * 3 + 3
+
+    def synthesize_segment(
+        self,
+        text: str,
+        voice_ref: str,
+        out_path: Path,
+        emotion: str = "neutral",
+        intensity: str = "high",
+    ) -> None:
+        """Synthesize a line in its speaker's voice and emotion.
+
+        The line is cloned from the character's clip for *emotion* (see
+        :meth:`_emotion_clip`); low-intensity lines use the neutral clip when
+        ``tts.low_intensity`` is ``neutral``. If the result's length is far
+        off what the text needs, it is regenerated once from the neutral clip.
         """
         out_path = Path(out_path)
         if out_path.exists() and out_path.stat().st_size > 0:
@@ -397,18 +633,37 @@ class Qwen3TtsEngine(TtsEngine):
         if entry is None:
             known = ", ".join(sorted(self._voices)) or "(none set)"
             raise ValueError(f"unknown voice_ref {voice_ref!r}; known refs: {known}")
-        clip = self._ensure_reference_clip(entry, voice_ref, emotion)
+        emotion = normalize_emotion(emotion)
+        if to_intensity(intensity) == "low" and self._setting("low_intensity", "emotion") == "neutral":
+            emotion = "neutral"
+        clip, ref_text = self._emotion_clip(entry, voice_ref, emotion)
         self._load_models()
-        wavs, sr = self._model.generate_voice_clone(
-            text=text,
-            language="English",
-            ref_audio=str(clip),
-            ref_text=QWEN_REFERENCE_TEXT,
-        )
-        samples = [float(sample) for sample in wavs[0]]
-        if sr != SAMPLE_RATE:
-            samples = _resample(samples, sr, SAMPLE_RATE)
+        samples, _ = self._clone(text, clip, ref_text)
+        if not self._duration_ok(text, samples):
+            neutral = self._ensure_reference_clip(entry, voice_ref)
+            retry, _ = self._clone(text, neutral, QWEN_REFERENCE_TEXT)
+            if self._duration_ok(text, retry) or clip == neutral:
+                samples = retry
         _write_wav(out_path, _samples_to_pcm16(samples))
+
+    def preview_voices(self, voices: Dict[str, dict], out_dir: Path, series_dir: Path) -> List[Path]:
+        """One WAV per character: its clip for every palette emotion, in order."""
+        self._series_dir = Path(series_dir)
+        self._voices = dict(voices)
+        out_dir = Path(out_dir)
+        written: List[Path] = []
+        palette = tuple(self._setting("tts_emotions", tuple(EMOTION_DIRECTIONS)))
+        for voice_ref, entry in voices.items():
+            frames: List[bytes] = []
+            for emotion in palette:
+                clip, _ = self._emotion_clip(entry, voice_ref, emotion)
+                with wave.open(str(clip), "rb") as wav:
+                    frames.append(wav.readframes(wav.getnframes()))
+                frames.append(make_silence_frames(600))
+            path = out_dir / f"{_slug(voice_ref)}.wav"
+            _write_wav(path, b"".join(frames))
+            written.append(path)
+        return written
 
     def synthesize_chapter(
         self,
@@ -475,9 +730,12 @@ class Qwen3TtsEngine(TtsEngine):
         if self._progress_reporter is not None:
             self._progress_reporter.finish_work_startup()
         frames: List[bytes] = []
+        emotion_pauses = bool(self._setting("emotion_pauses", True))
         for index, segment in enumerate(segments, start=1):
             if index > 1:
                 pause = scene_pause_ms if segment.get("scene_break") else pause_ms
+                if emotion_pauses and not segment.get("scene_break"):
+                    pause = _pause_before(segments[index - 2], segment, pause)
                 frames.append(make_silence_frames(pause))
             seg_path = seg_dir / f"seg_{index:02d}.wav"
             _report_progress(

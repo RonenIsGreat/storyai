@@ -287,7 +287,7 @@ def test_qwen3_changed_speaker_regenerates_only_that_segment(tmp_path):
     assert len(voice_model.design_calls) == 2
 
 
-def test_qwen3_emotion_change_keeps_stable_voice_audio(tmp_path):
+def test_qwen3_emotion_change_resynthesizes_only_that_line(tmp_path):
     state = make_state(tmp_path)
     model = FakeQwenModel()
     voice_model = FakeVoiceModel()
@@ -296,7 +296,7 @@ def test_qwen3_emotion_change_keeps_stable_voice_audio(tmp_path):
     )
     out = state.step_path("audio", 1, 1, "synth")
     script = make_script()
-    script["segments"][1]["emotion"] = "happy"
+    script["segments"][1]["emotion"] = "excited"
     engine.synthesize_chapter(script, VOICES, out, book=1, chapter=1, state=state)
     assert len(model.calls) == 4
 
@@ -306,9 +306,11 @@ def test_qwen3_emotion_change_keeps_stable_voice_audio(tmp_path):
         changed_script, VOICES, out, book=1, chapter=1, state=state
     )
 
-    # Base cloning has no emotion-control input, so an annotation-only change
-    # reuses the same character audio and identity reference.
-    assert len(model.calls) == 4
+    # The emotion is part of the line's cache key, so only the changed line
+    # is synthesized again. This fake model has no speaker encoder, so the
+    # emotion bank can't verify identity and the line keeps the neutral clip.
+    assert len(model.calls) == 5
+    assert model.calls[-1]["ref_audio"].endswith("Mara.wav")
 
 
 def test_qwen3_resamples_to_sample_rate(tmp_path):

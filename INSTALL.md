@@ -77,8 +77,9 @@ Edit `storyai/config.yaml`:
 | `tone`              | Narrative tone                             | `atmospheric, melancholic`          |
 | `audience`          | Target audience                            | `adult readers of literary fiction` |
 | `num_books`         | Books in the series (positive int)         | `3`                                 |
-| `chapters_per_book` | Chapters per book (positive int)           | `24`                                |
-| `words_per_chapter` | Target words per chapter (positive int)    | `3000`                              |
+| `book_length`       | Words per book; the planner picks chapter count and lengths | `target_words: 72000` (see README) |
+| `chapters_per_book` | Fixed layout only (without `book_length`)  | `24`                                |
+| `words_per_chapter` | Fixed layout only (without `book_length`)  | `3000`                              |
 | `pov`               | Point of view                              | `third person limited`              |
 | `llm_model_path`    | Local GGUF model file                      | `C:/AI/Models/gemma-4-12B-it-Q6_K.gguf` |
 | `llm_context_size`  | Model context window                       | `12288`                              |

@@ -42,6 +42,10 @@ def make_config(tmp_path, words_per_chapter=900) -> Config:
         "pov": "third person limited",
         "llm_model_path": "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
         "avoid_phrases": ["suddenly", "secretly"],
+        # Review and emotion labelling make extra LLM calls; they have
+        # their own tests, so the writer tests keep them off.
+        "review": {"enabled": False},
+        "tts": {"label_emotions": False},
     }
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -157,6 +161,8 @@ def valid_ledger():
         "injuries": [],
         "items": ["The iron key", "A jar of lamp oil"],
         "relationships": [{"who": "Mara and Old Fen", "state": "mentor and ward"}],
+        "open_threads": ["What waits in the Long Dark?"],
+        "used_bits": ["Fen's sea sayings"],
     }
 
 
@@ -167,7 +173,7 @@ def ledger_delta(add=None, remove=None):
     return {
         operation: {
             key: list(source.get(key, []))
-            for key in ("locations", "knowledge", "injuries", "items", "relationships")
+            for key in storyai.writer.LEDGER_KEYS
         }
         for operation, source in (("add", add), ("remove", remove))
     }
@@ -321,10 +327,11 @@ def test_game_message_uses_game_character_voice_in_script(tmp_path):
         "kind": "dialogue",
         "scene_break": True,
         "emotion": "excited",
+        "intensity": "low",
     }
     first_prompt = llm.complete.call_args_list[0].args[0]
-    assert "text displayed in game windows, as dialogue" in first_prompt
-    assert system_name in first_prompt
+    assert "Game windows, announcements and system messages are spoken by" in first_prompt
+    assert f'[{system_name}] "Quest complete."' in first_prompt
 
 
 # ---------------------------------------------------------------------------
@@ -640,6 +647,8 @@ def test_update_ledger_saves_five_keys_and_chains_previous_ledger(tmp_path):
         "injuries": ["Mara's burned hand"],
         "items": ["The iron key"],
         "relationships": [{"who": "Mara and Old Fen", "state": "mentor and ward"}],
+        "open_threads": ["What waits in the Long Dark?"],
+        "used_bits": ["Fen's sea sayings"],
     }
     llm.complete_json.side_effect = [
         ledger_delta(add=ledger1),
@@ -684,9 +693,9 @@ def test_update_ledger_saves_five_keys_and_chains_previous_ledger(tmp_path):
 
 
 def test_update_ledger_rejects_invalid_payload(tmp_path):
-    # A ledger missing a required key must be rejected by the validator.
+    # A change set with an unknown key must be rejected by the validator.
     bad_delta = ledger_delta()
-    del bad_delta["add"]["injuries"]
+    bad_delta["add"]["injuriez"] = ["typo"]
     llm, mock_client = _real_llm(json.dumps(bad_delta))
     writer, state = make_writer(tmp_path, llm)
     chapter_path = state.step_path("write", 1, 1, "chapter")
@@ -694,7 +703,7 @@ def test_update_ledger_rejects_invalid_payload(tmp_path):
     chapter_path.write_text("Chapter content.", encoding="utf-8")
     state.mark_done("write", 1, 1, "chapter")
 
-    with pytest.raises(Exception, match="injuries"):
+    with pytest.raises(Exception, match="injuriez"):
         writer.update_ledger(1, 1)
 
     # All retries consumed; no artifact written, step not marked done.
@@ -729,6 +738,8 @@ def test_update_ledger_marks_done_only_after_last_chapter(tmp_path):
         "injuries": ["Mara's burned hand"],
         "items": ["The iron key"],
         "relationships": [{"who": "Mara and Old Fen", "state": "mentor and ward"}],
+        "open_threads": ["What waits in the Long Dark?"],
+        "used_bits": ["Fen's sea sayings"],
     }
     llm.complete_json.side_effect = [
         ledger_delta(add=valid_ledger()),
@@ -767,6 +778,8 @@ def test_update_ledger_resume_after_midfold_crash_continues_from_last_good_subst
         "injuries": ["Mara's burned hand"],
         "items": ["The iron key"],
         "relationships": [{"who": "Mara and Old Fen", "state": "mentor and ward"}],
+        "open_threads": ["What waits in the Long Dark?"],
+        "used_bits": ["Fen's sea sayings"],
     }
     llm.complete_json.side_effect = [
         ledger_delta(add=ledger1),

@@ -24,6 +24,20 @@ Steps:
 4. :meth:`Planner.book_title` -> ``output/book_XX/title.json``:
    ``{"title": <short spoken title>}``, the title the narrator speaks at
    the start of the book.
+
+Adaptive planning (config ``book_length``) replaces step 3 with:
+
+- :meth:`Planner.book_plan` -> ``book_XX/book_plan.json``: synopsis, act
+  structure, reveals and subplots.
+- :meth:`Planner.adaptive_outline` -> ``book_XX/outline_draft.json`` then
+  ``book_XX/outline.json``: the planner picks the chapter count
+  (``chapters.min..max``) and each chapter's purpose, type, length and end
+  hook; an editor critique and a revision follow when
+  ``planning.outline_review`` is on; lengths are fitted to the book's word
+  budget in code (:func:`normalize_targets`).
+
+Planning prompts use :func:`compact_bible` (no TTS voice text) to keep
+them small.
 """
 
 from __future__ import annotations
@@ -35,7 +49,25 @@ from storyai.config import Config
 from storyai.llm import LLMClient, validate_schema
 from storyai.state import RunState, write_json
 
-__all__ = ["Planner", "validate_bible", "validate_arc", "validate_outline", "validate_title"]
+__all__ = [
+    "Planner",
+    "validate_bible",
+    "validate_arc",
+    "validate_outline",
+    "validate_title",
+    "validate_book_plan",
+    "validate_adaptive_outline",
+    "normalize_targets",
+    "compact_cast",
+    "compact_bible",
+    "CHAPTER_TYPES",
+]
+
+#: Chapter types the adaptive outline may use (varied pacing).
+CHAPTER_TYPES = (
+    "action", "discovery", "setup", "breather", "reveal", "twist",
+    "climax", "aftermath",
+)
 
 #: System prompt shared by all planning calls.
 _PLANNER_SYSTEM = (
@@ -99,6 +131,10 @@ def validate_arc(obj: Any, num_books: int) -> None:
             value = entry.get(key)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"books[{index}] missing non-empty {key!r}")
+        for key in ("reveals", "withheld"):
+            value = entry.get(key)
+            if value is not None and not isinstance(value, (str, list)):
+                raise ValueError(f"books[{index}].{key} must be a list of strings")
 
 
 def _is_valid_chapter_number(value: Any) -> bool:
@@ -161,6 +197,108 @@ def validate_title(obj: Any) -> None:
     )
     if not obj["title"].strip():
         raise ValueError("'title' must be a non-empty string")
+
+
+def _text(value: Any, limit: int = 220) -> str:
+    """Flatten a bible field to one short line."""
+    if isinstance(value, list):
+        value = "; ".join(str(item) for item in value)
+    elif isinstance(value, dict):
+        value = "; ".join(f"{k}: {v}" for k, v in value.items())
+    text = " ".join(str(value).split()) if value is not None else ""
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def compact_cast(bible: Optional[Dict[str, Any]]) -> str:
+    """One short line per character for planning prompts (no TTS voice text)."""
+    characters = bible.get("characters", []) if isinstance(bible, dict) else []
+    lines = []
+    for character in characters if isinstance(characters, list) else []:
+        if not isinstance(character, dict) or not character.get("name"):
+            continue
+        parts = [f"{character['name']} ({character.get('role', 'character')})"]
+        for key in ("personality", "wants", "want", "fears", "arc"):
+            if character.get(key):
+                parts.append(f"{key}: {_text(character[key], 140)}")
+        lines.append("- " + "; ".join(parts))
+    return "\n".join(lines) if lines else "- (no characters yet)"
+
+
+def compact_bible(bible: Optional[Dict[str, Any]]) -> str:
+    """World, rules, themes and a compact cast: the bible without voice text."""
+    if not isinstance(bible, dict):
+        return "(no series bible yet)"
+    return (
+        f"World: {_text(bible.get('world', ''), 600)}\n"
+        f"Rules: {_text(bible.get('rules', ''), 600)}\n"
+        f"Themes: {_text(bible.get('themes', ''), 300)}\n"
+        f"Cast:\n{compact_cast(bible)}"
+    )
+
+
+def validate_book_plan(obj: Any) -> None:
+    """``{synopsis, acts: [{name, summary}...] (3+), reveals?: [...]}``."""
+    validate_schema(obj, {"synopsis": {"type": str, "min_length": 1}, "acts": {"type": list, "min_length": 3}})
+    if not obj["synopsis"].strip():
+        raise ValueError("'synopsis' must be a non-empty string")
+    for index, act in enumerate(obj["acts"]):
+        if not isinstance(act, dict):
+            raise ValueError(f"acts[{index}] must be an object")
+        for key in ("name", "summary"):
+            if not isinstance(act.get(key), str) or not act[key].strip():
+                raise ValueError(f"acts[{index}] missing non-empty {key!r}")
+    for key in ("reveals", "subplots"):
+        value = obj.get(key)
+        if value is not None and not isinstance(value, list):
+            raise ValueError(f"{key!r} must be a list of strings")
+
+
+def validate_adaptive_outline(obj: Any, min_chapters: int, max_chapters: int) -> None:
+    """Adaptive outline: ``min..max`` chapters, each with a purpose and target."""
+    validate_schema(
+        obj,
+        {"chapters": {"type": list, "min_length": min_chapters, "max_length": max_chapters}},
+    )
+    for index, chapter in enumerate(obj["chapters"]):
+        if not isinstance(chapter, dict):
+            raise ValueError(f"chapters[{index}] must be an object")
+        for key in ("title", "summary", "purpose", "end_hook"):
+            value = chapter.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"chapters[{index}] missing non-empty {key!r}")
+        kind = chapter.get("type")
+        if not isinstance(kind, str) or kind.strip().lower() not in CHAPTER_TYPES:
+            raise ValueError(
+                f"chapters[{index}].type must be one of: {', '.join(CHAPTER_TYPES)}"
+            )
+        words = chapter.get("target_words")
+        if isinstance(words, str) and words.strip().isdigit():
+            words = int(words.strip())
+        if not isinstance(words, int) or isinstance(words, bool) or words <= 0:
+            raise ValueError(f"chapters[{index}].target_words must be a positive integer")
+
+
+def normalize_targets(targets: List[int], total: int, low: int, high: int) -> List[int]:
+    """Scale *targets* to sum to about *total*, each kept within ``low..high``.
+
+    Proportions between chapters are kept where the limits allow; results
+    are rounded to the nearest 50 words.
+    """
+    if not targets:
+        return []
+    values = [float(min(high, max(low, t))) for t in targets]
+    for _ in range(20):
+        current = sum(values)
+        if current <= 0:
+            break
+        free = [i for i, v in enumerate(values) if low < v < high] or list(range(len(values)))
+        gap = total - current
+        if abs(gap) < 1:
+            break
+        free_sum = sum(values[i] for i in free) or 1.0
+        for i in free:
+            values[i] = min(high, max(low, values[i] + gap * values[i] / free_sum))
+    return [int(min(high, max(low, round(v / 50) * 50))) for v in values]
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +388,12 @@ Respond with a JSON object with EXACTLY these top-level keys:
   - "role": their role in the story (protagonist, antagonist, mentor, ...)
   - "voice_description": a non-empty string describing this character's recognizable vocal identity (gender presentation, pitch, timbre, accent, diction, and rhythm), plus how their voice changes with emotion. Give concrete delivery cues for several emotions such as excitement, anger, fear, sadness, and sarcasm (for example pitch, pace, volume, and vocal texture). Make the character sound emotionally engaged rather than flat while keeping the same recognizable voice. This description will guide Qwen3-TTS voice design.
 If the premise includes a game, system, or other entity that speaks or sends messages, include that entity as a named character with its own role and voice_description so its dialogue can use a distinct voice.
-Extra keys per character (age, appearance, wants, fears, arc) are allowed."""
+Also give each character, where it fits:
+  - "aliases": a list of other names, nicknames or short forms the story uses for them (for example a first name alone)
+  - "personality": 2-3 concrete traits and how they show in behaviour
+  - "speech_style": how they talk on the page (word choice, sentence length, verbal habits), separate from the audio voice
+  - "wants", "fears", "arc", "age", "appearance"
+Include enough supporting characters (allies, rivals, a face for the antagonist side) for scenes to have someone to talk to and clash with."""
         )
 
         bible = self.llm.complete_json(
@@ -292,6 +435,8 @@ Each entry is a JSON object with:
 - "goal": one paragraph - what the protagonist must achieve in this book
 - "climax": one paragraph - the single climactic confrontation of the book
 - "change": one paragraph - what permanently changes by the end of the book (character, world or stakes)
+- "reveals": a list of 2-5 concrete clues or answers the reader learns in this book
+- "withheld": a list of 1-3 questions this book deliberately leaves open for later books
 The books must build on each other: each book's change sets up the next book's goal."""
         )
 
@@ -432,3 +577,224 @@ It will be spoken aloud by the narrator, so it must sound good out loud."""
         title = payload["title"]
         self._finish_step("plan", book_num, 0, "title", {"title": title})
         return title
+
+    # ------------------------------------------------------------------
+    # Adaptive planning (config ``book_length``)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _arc_block(arc_entry: Dict[str, Any]) -> str:
+        lines = [
+            f"Goal: {arc_entry.get('goal', '')}",
+            f"Climax: {arc_entry.get('climax', '')}",
+            f"Change: {arc_entry.get('change', '')}",
+        ]
+        for key, label in (("reveals", "Reveal in this book"), ("withheld", "Keep open for later")):
+            value = arc_entry.get(key)
+            if value:
+                lines.append(f"{label}: {_text(value, 600)}")
+        return "\n".join(lines)
+
+    def _continuity_block(
+        self,
+        prior_book_summary: Optional[str],
+        final_ledger: Optional[Dict[str, Any]],
+    ) -> str:
+        text = ""
+        if prior_book_summary:
+            text += (
+                "\nPrevious book summary (this book continues from exactly here):\n"
+                + prior_book_summary
+            )
+        if final_ledger:
+            text += (
+                "\nContinuity facts from earlier books (do not contradict them):\n"
+                + json.dumps(final_ledger, ensure_ascii=False)
+            )
+        return text
+
+    def book_plan(
+        self,
+        book_num: int,
+        arc_entry: Dict[str, Any],
+        prior_book_summary: Optional[str] = None,
+        final_ledger: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Create (or re-read) the book's synopsis and act structure.
+
+        Saved to ``book_XX/book_plan.json`` as ``{synopsis, acts: [{name,
+        summary}], reveals, subplots}``. It feeds the adaptive outline.
+        """
+        if self.state.is_done("plan", book_num, 0, "book_plan"):
+            return self._read_artifact("plan", book_num, 0, "book_plan")
+        target = self.config.target_words_for_book(book_num)
+        prompt = (
+            f"Plan book {book_num} of {self.config.num_books} (about {target:,} words).\n\n"
+            + self._series_context()
+            + "\n\nSeries bible:\n"
+            + compact_bible(self._load_bible())
+            + "\n\nArc for this book:\n"
+            + self._arc_block(arc_entry)
+            + self._continuity_block(prior_book_summary, final_ledger)
+            + """
+
+Respond with a JSON object:
+{"synopsis": "...", "acts": [...], "reveals": [...], "subplots": [...]}
+- "synopsis": 250-400 words telling the whole book from start to end, built on cause and effect ("because... so..."), not "and then".
+- "acts": the book's structure in order, at least these: Hook, Inciting incident, First turning point, Midpoint, Dark moment, Climax, Resolution. Each act is {"name": "...", "summary": "2-3 concrete sentences: who does what, what goes wrong, what changes"}.
+- "reveals": the clues or answers revealed in this book and roughly where (for example "Midpoint: the admins are watching Daniel's feed").
+- "subplots": 1-3 short subplots (a relationship, a rivalry, a running problem) that weave through the book."""
+        )
+        plan = self.llm.complete_json(
+            prompt, system=_PLANNER_SYSTEM, schema_validator=validate_book_plan, max_tokens=3072
+        )
+        self._finish_step("plan", book_num, 0, "book_plan", plan)
+        return plan
+
+    def _outline_rules(self, book_num: int) -> str:
+        cfg = self.config
+        target = cfg.target_words_for_book(book_num)
+        return f"""
+Respond with a JSON object:
+{{"chapters": [one object per chapter]}}
+Book length: about {target:,} words in total. Choose the number of chapters yourself, between {cfg.min_chapters} and {cfg.max_chapters}, to fit the story.
+Each chapter object MUST have:
+- "number": the chapter number (integer, starting at 1)
+- "title": a short chapter title
+- "summary": one paragraph: who does what, what goes wrong, what changes by the end
+- "purpose": one sentence: what this chapter does for the book (the turn, reveal or change it delivers)
+- "type": one of {", ".join(CHAPTER_TYPES)}
+- "target_words": this chapter's length, between {cfg.chapter_words_min} and {cfg.chapter_words_max} words. Fights and chases are short and punchy; set pieces and reveals can run longer; breathers are short. Lengths should vary.
+- "end_hook": one sentence: the question, threat or turn the chapter ends on
+Rules: every chapter must change something; connect chapters by cause and effect; vary chapter types (never three of the same type in a row); never repeat an earlier chapter's situation or joke; place the reveals where the plan says."""
+
+    def _outline_validator(self):
+        cfg = self.config
+        return lambda obj: validate_adaptive_outline(obj, cfg.min_chapters, cfg.max_chapters)
+
+    def _finalize_outline(self, book_num: int, outline: Dict[str, Any]) -> Dict[str, Any]:
+        """Renumber chapters, normalise types and fit targets to the book budget."""
+        cfg = self.config
+        chapters = []
+        for number, chapter in enumerate(outline["chapters"], start=1):
+            chapter = dict(chapter)
+            chapter["number"] = number
+            chapter["type"] = chapter["type"].strip().lower()
+            words = chapter["target_words"]
+            chapter["target_words"] = int(words) if not isinstance(words, int) else words
+            chapters.append(chapter)
+        targets = normalize_targets(
+            [c["target_words"] for c in chapters],
+            cfg.target_words_for_book(book_num),
+            cfg.chapter_words_min,
+            cfg.chapter_words_max,
+        )
+        for chapter, words in zip(chapters, targets):
+            chapter["target_words"] = words
+        result = dict(outline)
+        result["chapters"] = chapters
+        return result
+
+    def adaptive_outline(
+        self,
+        book_num: int,
+        arc_entry: Dict[str, Any],
+        book_plan: Dict[str, Any],
+        prior_book_summary: Optional[str] = None,
+        final_ledger: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Create (or re-read) the adaptive outline for *book_num*.
+
+        Two resumable sub-steps: the draft (``outline_draft.json``), then,
+        when ``planning.outline_review`` is on, a critique of the draft and
+        a revision that fixes what the critique found (``outline.json``).
+        Chapter targets are fitted to the book's word budget in code.
+        """
+        if self.state.is_done("plan", book_num, 0, "outline"):
+            return self._read_artifact("plan", book_num, 0, "outline")
+
+        context = (
+            self._series_context()
+            + "\n\nSeries bible:\n"
+            + compact_bible(self._load_bible())
+            + "\n\nArc for this book:\n"
+            + self._arc_block(arc_entry)
+            + "\n\nBook plan:\n"
+            + json.dumps(book_plan, ensure_ascii=False)
+            + self._continuity_block(prior_book_summary, final_ledger)
+        )
+
+        if self.state.is_done("plan", book_num, 0, "outline_draft"):
+            draft = self._read_artifact("plan", book_num, 0, "outline_draft")
+        else:
+            prompt = (
+                f"Write the chapter outline for book {book_num} of {self.config.num_books}.\n\n"
+                + context
+                + "\n"
+                + self._outline_rules(book_num)
+            )
+            draft = self.llm.complete_json(
+                prompt,
+                system=_PLANNER_SYSTEM,
+                schema_validator=self._outline_validator(),
+                max_tokens=6144,
+            )
+            draft = self._finalize_outline(book_num, draft)
+            self._finish_step("plan", book_num, 0, "outline_draft", draft)
+
+        outline = draft
+        if self.config.outline_review:
+            critique_prompt = (
+                f"Review this chapter outline for book {book_num} like a demanding editor.\n\n"
+                + context
+                + "\n\nOutline to review:\n"
+                + json.dumps({"chapters": draft["chapters"]}, ensure_ascii=False)
+                + """
+
+Respond with a JSON object: {"issues": ["...", ...]}
+List at most 8 concrete problems, each naming the chapter numbers involved, for example:
+- a chapter where nothing changes, or that repeats an earlier chapter's situation or joke
+- weak cause and effect between chapters
+- three or more chapters of the same type in a row, or chapter lengths that don't fit their content
+- a reveal from the plan that is missing or misplaced; a subplot that disappears
+- an ending (climax, resolution) that is rushed or unearned
+Return {"issues": []} if the outline is already strong."""
+            )
+            critique = self.llm.complete_json(
+                critique_prompt,
+                system=_PLANNER_SYSTEM,
+                schema_validator=_validate_issues,
+                max_tokens=1536,
+            )
+            issues = [i.strip() for i in critique["issues"] if isinstance(i, str) and i.strip()]
+            if issues:
+                revise_prompt = (
+                    f"Revise the chapter outline for book {book_num} of {self.config.num_books}.\n\n"
+                    + context
+                    + "\n\nCurrent outline:\n"
+                    + json.dumps(
+                        {"chapters": [
+                            {k: c.get(k) for k in ("number", "title", "type", "target_words", "summary")}
+                            for c in draft["chapters"]
+                        ]},
+                        ensure_ascii=False,
+                    )
+                    + "\n\nFix every one of these problems an editor found:\n- "
+                    + "\n- ".join(issues[:8])
+                    + "\nKeep what already works. You may add, merge, split or reorder chapters.\n"
+                    + self._outline_rules(book_num)
+                )
+                revised = self.llm.complete_json(
+                    revise_prompt,
+                    system=_PLANNER_SYSTEM,
+                    schema_validator=self._outline_validator(),
+                    max_tokens=6144,
+                )
+                outline = self._finalize_outline(book_num, revised)
+                outline["review_issues"] = issues[:8]
+        self._finish_step("plan", book_num, 0, "outline", outline)
+        return outline
+
+
+def _validate_issues(obj: Any) -> None:
+    validate_schema(obj, {"issues": {"type": list}})

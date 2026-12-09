@@ -225,12 +225,22 @@ class LLMClient:
         system: Optional[str] = None,
         max_tokens: int = 2048,
         temperature: float = 0.8,
+        min_p: Optional[float] = None,
+        repeat_penalty: Optional[float] = None,
     ) -> str:
         """Send one chat completion and return the content string.
 
-        Retries with exponential backoff on transient 5xx-like runtime
-        errors; other failures raise :class:`LLMError` immediately.
+        *min_p* and *repeat_penalty* are optional llama.cpp sampling
+        controls; when ``None`` they are not sent, so the runtime's own
+        defaults apply. Retries with exponential backoff on transient
+        5xx-like runtime errors; other failures raise :class:`LLMError`
+        immediately.
         """
+        sampling: Dict[str, float] = {}
+        if min_p is not None:
+            sampling["min_p"] = min_p
+        if repeat_penalty is not None:
+            sampling["repeat_penalty"] = repeat_penalty
         messages: List[Dict[str, str]] = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -254,17 +264,20 @@ class LLMClient:
                 try:
                     model = self._load_model()
                     if self.client is not None:
+                        extra = {"extra_body": dict(sampling)} if sampling else {}
                         response = model.chat.completions.create(
                             model="local",
                             messages=messages,
                             max_tokens=request_tokens,
                             temperature=temperature,
+                            **extra,
                         )
                     else:
                         response = model.create_chat_completion(
                             messages=messages,
                             max_tokens=request_tokens,
                             temperature=temperature,
+                            **sampling,
                         )
                     choice = (
                         response["choices"][0]

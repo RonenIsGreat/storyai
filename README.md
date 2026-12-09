@@ -9,14 +9,33 @@ run-state file, so **resume = re-scan of completed artifacts**.
 
 1. **Writing phase** — StoryAI loads the configured GGUF model in-process
    with llama.cpp and offloads its layers to the GPU.
-   Flow: premise → series bible (`bible.json`) → arc plan (`arc.json`)
-   → per-book outline (`outline.json`) → book title (LLM-generated,
-   `book_XX/title.json`; used for the spoken announcement at book
-   start and the final folder name) → speaker-tagged, emotion-tagged scene blocks
-   (`chapters/chapter_NN.blocks.json`) → chapter Markdown and a TTS script
-   (`scripts/chapter_NN.script.json`) rendered from the same blocks.
-   Dialogue speakers are assigned while each scene is written; no later
-   speaker-inference pass is used.
+   - **Series:** premise → series bible (`bible.json`: world, rules,
+     characters with aliases, personality and speech style) → arc plan
+     (`arc.json`: per book goal, climax, change, clues revealed and
+     questions kept open).
+   - **Book** (with `book_length` set): book plan (`book_plan.json`:
+     synopsis, act structure, reveals, subplots) → outline draft
+     (`outline_draft.json`) → an editor pass critiques it and a revision
+     fixes what it found (`outline.json`). The planner picks the number of
+     chapters and each chapter's length, purpose, type and end hook; the
+     lengths are fitted to the book's word budget. Without `book_length`
+     the fixed layout (`chapters_per_book` × `words_per_chapter`) is used.
+     Then the book title (`title.json`).
+   - **Chapter**, one at a time so each uses what really happened so far:
+     scene cards (`chapters/chapter_NN.plan.json`: scene or sequel, goal,
+     opposition, turn, characters, interiority, length, ending) →
+     each scene drafted as **plain prose** with an inline speaker marker
+     before every spoken line (`[Sarah] "Move," she said.`) → markers parsed
+     in code into speaker-tagged blocks (unmarked lines: the prose's own
+     dialogue tags, then a small labelling call, then the narrator) →
+     scene review and at most `review.max_revisions` revisions → an
+     emotion and intensity for every line → chapter Markdown and TTS
+     script (`scripts/chapter_NN.script.json`) rendered from the same
+     blocks (`chapters/chapter_NN.blocks.json`, which also keeps each
+     scene's marked-up prose and review notes) → chapter summary → the
+     chapter is folded into the continuity ledger (`ledger_chNN.json`:
+     locations, knowledge, injuries, items, relationships, open threads,
+     jokes and images already used) before the next chapter is planned.
 2. **Audio phase** — StoryAI releases the GGUF before loading Qwen3-TTS,
    so the models do not share GPU memory. Flow: TTS script → per-line audio →
    per-chapter loudness-normalized MP3 via `ffmpeg` (subprocess; no
@@ -26,12 +45,19 @@ run-state file, so **resume = re-scan of completed artifacts**.
    "Chapter one."); these are prepended in memory to the TTS script
    before synthesis — the on-disk script file is unchanged.
 
-Audio synthesis uses **Qwen3-TTS** with one stable, persona-specific
-reference clip per character. Every line from a character is cloned from that
-same reference, avoiding voice identity shifts when the script's emotion cue
-changes. Qwen3-TTS Base has no separate emotion instruction input, so line
-emotion is conveyed through the text and punctuation rather than by changing
-the reference voice. Emotion fields remain free-form for script annotation.
+Audio synthesis uses **Qwen3-TTS**. Each character has a neutral identity
+reference clip (VoiceDesign) and an **emotion voice bank**: Qwen3-TTS Base
+has no emotion instruction, but it copies the delivery of the clip it
+clones from, so for each emotion in `tts.emotions` VoiceDesign renders
+`tts.candidates_per_emotion` candidate clips and the one whose speaker
+embedding (Qwen's own speaker encoder) is closest to the neutral clip is
+kept, if it passes `tts.identity_threshold`; otherwise that emotion uses
+the neutral clip, so a character never drifts into a different voice.
+Each line is cloned from the clip for its speaker and emotion. Pauses
+shorten in heated exchanges and lengthen after sad lines, and a line whose
+audio length is far off its text is regenerated once from the neutral
+clip. `python -m storyai.main voices` renders every character in every
+emotion to `output/series/voices/preview/` for an optional listen.
 
 ## Output layout
 
@@ -43,11 +69,17 @@ output/
     bible.json        # series bible (characters, world, rules)
     arc.json          # multi-book arc plan
     voices.json       # voice assignments for TTS
+    voices/           # neutral clips + <character>/<emotion>.wav bank
     finalized_book_01.json  # per-book finalization receipt
   book_01/
-    outline.json      # per-book outline
+    book_plan.json    # synopsis + acts (adaptive planning)
+    outline_draft.json
+    outline.json      # per-book outline (reviewed)
     title.json        # LLM-generated book title
+    ledger_ch01.json  # continuity ledger after each chapter
     chapters/
+      chapter_01.plan.json    # scene cards
+      chapter_01.blocks.json  # tagged blocks, prose, review notes
       chapter_01.md
     scripts/
       chapter_01.script.json
@@ -86,13 +118,37 @@ Edit `storyai/config.yaml`:
 | `tone`             | Narrative tone                             |
 | `audience`         | Target audience                            |
 | `num_books`        | Books in the series (positive int)         |
-| `chapters_per_book`| Chapters per book (positive int)           |
-| `words_per_chapter`| Target words per chapter (positive int)    |
+| `book_length`      | Adaptive planning: `target_words` per book, `per_book` overrides, `chapters: {min, max}`, `chapter_words: {min, typical, max}`, `tolerance` |
+| `chapters_per_book`| Fixed layout only (no `book_length`): chapters per book |
+| `words_per_chapter`| Fixed layout only: target words per chapter |
 | `pov`              | Point of view                              |
 | `llm_model_path`   | Local GGUF model file                      |
-| `llm_context_size` | Model context window                       | `12288` |
+| `llm_context_size` | Model context window (default `12288`)     |
 | `llm_gpu_layers`   | GPU layers (`-1` = all; `0` = CPU)         |
 | `avoid_phrases`    | *(optional)* style rules the writer avoids |
+| `tense`            | *(optional)* narrative tense (default `past tense`) |
+| `dialogue_share`   | *(optional)* target share of spoken words, 0–0.9 (default `0.35`) |
+| `sampling`         | *(optional)* scene drafting: `temperature` (0.8), `min_p` (0.05), `repeat_penalty` (1.05) |
+| `planning`         | *(optional)* `outline_review` (true): critique and revise each outline |
+| `review`           | *(optional)* `enabled` (true), `max_revisions` (1), `llm_critique` (true), `min_scene_dialogue` (0.20), `filter_max_per_1k` (3.0), `simile_max_per_1k` (2.5) |
+| `tts`              | *(optional)* `label_emotions` (true), `emotions`, `narration_emotions` (neutral, tense, amused), `candidates_per_emotion` (4), `identity_threshold` (0.70), `low_intensity` (`emotion` or `neutral`), `emotion_pauses` (true) |
+
+The bible prompt also asks for each character's `aliases`, `personality`
+and `speech_style`; the scene writer gets these as character cards (the
+`voice_description` is only for TTS).
+
+## Prose metrics
+
+Measure dialogue share, filter phrases (*I felt*, *I saw*…), similes,
+avoid-phrase hits and repeated phrases for any chapters, with no LLM calls:
+
+```
+python -m storyai.metrics output/book_01/chapters --config storyai/config.yaml
+```
+
+For reference, the book 2 draft written before the prose-quality changes
+measured 7.6% dialogue, 8.5 filter phrases, 3.3 *I felt* and 6.8 *like a*
+per 1,000 words.
 
 ## Setup
 
@@ -156,6 +212,9 @@ Subcommands:
     file was removed; the per-chapter MP3s in `final/<title>/` are the
     final product).
 - `ping` — send a trivial prompt to the LLM and print the reply.
+- `voices` — render each character's clip for every emotion into
+  `output/series/voices/preview/<character>.mp3` (optional listening check;
+  the run never waits for it).
 
 The dashboard refreshes automatically while the command is running. It is
 read-only and listens on localhost only.
@@ -182,13 +241,13 @@ fallback.
 ## Qwen3-TTS (default engine)
 
 `Qwen3TtsEngine` uses the VoiceDesign model to create one neutral baseline
-reference for each character, then uses the Base clone model to synthesize all
-of that character's lines from the same clip. This follows Qwen3-TTS's
-VoiceDesign plus voice-clone workflow while keeping each speaker's timbre
-consistent. The Base clone API does not accept a natural-language emotion
-instruction, so explicit line emotion cues do not independently control
-prosody; Qwen can still infer delivery from the line itself. Reference clips
-are cached under `output/series/voices/` and reused across books and reruns.
+reference for each character, plus the per-emotion voice bank described
+above, then uses the Base clone model to synthesize every line from the clip
+for its speaker and emotion (each clip's clone prompt is built once and
+reused). Clips are cached under `output/series/voices/` and reused across
+books and reruns; an emotion whose candidates all failed the identity check
+is recorded in `<emotion>.fallback.json` and not retried until the voice,
+palette or threshold changes.
 Install the engine with `pip install qwen-tts`
 (its models download from Hugging Face on first run); if the package is
 missing, synthesis fails with an actionable `RuntimeError` naming the
