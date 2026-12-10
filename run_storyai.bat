@@ -7,7 +7,7 @@ if not exist "%PYTHON%" (
     echo StoryAI virtual environment was not found at:
     echo   %PYTHON%
     echo.
-    echo Follow INSTALL.md to create the virtual environment and install dependencies.
+    echo Follow the Setup section of README.md to create the virtual environment and install dependencies.
     pause
     exit /b 1
 )

@@ -1,6 +1,6 @@
 # StoryAI dependencies (Python 3.11).
 # The llama.cpp index supplies the CUDA-enabled Windows wheels used by this
-# GPU-first setup; see INSTALL.md before changing the CUDA wheel channel.
+# GPU-first setup; see README.md (Setup) before changing the CUDA wheel channel.
 #
 # Qwen3-TTS uses the `qwen-tts` package.
 # ffmpeg is used via subprocess (ffmpeg-python is NOT required); make sure

@@ -76,14 +76,14 @@ def preflight(
         if not model.is_file():
             errors.append(f"the GGUF model file was not found: {model} (llm_model_path)")
         if not has_module("llama_cpp"):
-            errors.append("llama-cpp-python is not installed (see INSTALL.md)")
+            errors.append("llama-cpp-python is not installed (see README.md, Setup)")
 
     needs_gpu = (writing and config.llm_gpu_layers != 0) or audio
     if needs_gpu:
         cuda = cuda_available()
         if cuda is None:
             if audio:
-                errors.append("PyTorch is not installed; Qwen3-TTS needs it (see INSTALL.md)")
+                errors.append("PyTorch is not installed; Qwen3-TTS needs it (see README.md, Setup)")
         elif not cuda:
             message = (
                 "PyTorch cannot see a CUDA GPU; install the CUDA build: python -m pip "

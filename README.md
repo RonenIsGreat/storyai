@@ -317,29 +317,62 @@ per 1,000 words.
 
 ## Setup
 
-See **`INSTALL.md`** for the full local setup guide (requirements,
-install, configuration, first-run smoke test, troubleshooting).
-The short version:
+### What you need
 
-```
-python -m venv .venv
+| Requirement | Why | Notes |
+|---|---|---|
+| **Python 3.11** | Interpreter + venv | Recommended for the Qwen3-TTS and PyTorch stack |
+| **An NVIDIA GPU** (CUDA) | Writing model and Qwen3-TTS | 16 GB VRAM runs a 12B Q6_K GGUF at a 12k context |
+| **ffmpeg** on `PATH` | Per-chapter MP3 encode, tags and cover | Used via subprocess (no `ffmpeg-python`). Check with `ffmpeg -version` |
+| **A GGUF model** | The writer | Set `llm_model_path`, e.g. `C:/AI/Models/gemma-4-12B-it-Q6_K.gguf` |
+
+PyYAML, rich, Pillow, llama-cpp-python and Qwen3-TTS are installed by pip.
+Painted covers also need `diffusers` and `accelerate` (optional; without
+them every book gets a designed cover).
+
+### Install
+
+From the project folder:
+
+```powershell
+py -3.11 -m venv .venv        # Windows (Linux/macOS: python3.11 -m venv .venv)
 .venv\Scripts\activate        # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements.txt
-# For Qwen3-TTS on an NVIDIA GPU, install CUDA-enabled PyTorch:
+# NVIDIA GPU: CUDA-enabled PyTorch (needed for Qwen3-TTS on the GPU)
 python -m pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128
+# Optional: painted book covers (cover.style: ai) with Stable Diffusion XL
+pip install diffusers accelerate
 ```
 
-Qwen3-TTS automatically uses CUDA when available. Verify it with
-`python -c "import torch; print(torch.cuda.is_available())"`.
+`requirements.txt` is the dependency floor and selects the llama.cpp CUDA
+12.5 wheel. A hash-pinned `requirements.lock.txt` is planned but does not
+exist yet; once it does, install with
+`pip install --require-hashes -r requirements.lock.txt`.
 
-`requirements.txt` is the dependency floor. For a reproducible,
-hash-pinned install, use the lockfile instead:
+### Check the GPU, the model and the install
 
+```powershell
+# Both should print True
+python -c "import torch, llama_cpp; print('CUDA:', torch.cuda.is_available(), '| llama.cpp GPU offload:', llama_cpp.llama_supports_gpu_offload())"
+# The configured GGUF loads and answers (prints the model's reply)
+python -m storyai.main --config config.yaml ping
+# The test suite
+python -m pytest tests/ -q
 ```
-pip install --require-hashes -r requirements.lock.txt
-```
 
-Make sure `ffmpeg` is on `PATH` before the audio phase.
+Qwen3-TTS uses CUDA automatically when PyTorch can see it; otherwise it
+warns and falls back to the CPU. Keep the NVIDIA driver current; see
+[PyTorch's install selector](https://pytorch.org/get-started/locally/) for
+the supported CUDA wheels. Every `run` also checks the machine first (see
+*Unattended runs*).
+
+### First run
+
+`config.yaml` ships with `trial: {chapters: 3, audio: true}`: the run plans
+book 1, writes and voices its first three chapters and stops, so you can
+read, listen and check the report before the full series. `run --chapters 1`
+is the quickest end-to-end smoke test; `run --full` (or deleting the
+`trial` section) runs the whole series.
 
 ## CLI usage
 
@@ -414,22 +447,6 @@ read-only and listens on localhost only.
 Errors are printed to `stderr` as `error: <message>` and the CLI exits
 with a non-zero status (1); on success it exits 0.
 
-## Milestone 1 smoke test
-
-Manual check that the configured GGUF loads and answers a prompt:
-
-1. Set `llm_model_path` to the GGUF, `llm_context_size` to the requested
-   context, and `llm_gpu_layers: -1` to offload all model layers.
-2. Run the ping command:
-
-   ```
-   .venv\Scripts\python.exe -m storyai.main --config config.yaml ping
-   ```
-
-Success = the model's reply text is printed. If retries become a problem
-for JSON-producing calls, grammar-constrained decoding is the documented
-fallback.
-
 ## Qwen3-TTS (default engine)
 
 `Qwen3TtsEngine` uses the VoiceDesign model to create one neutral baseline
@@ -445,10 +462,23 @@ Install the engine with `pip install qwen-tts`
 missing, synthesis fails with an actionable `RuntimeError` naming the
 install command.
 
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `the run cannot start:` followed by a list | The start-of-run check found missing pieces; fix each one listed (see *Setup*). |
+| `llama-cpp-python was installed without GPU offload support` | Reinstall the CUDA wheel with `pip install -r requirements.txt` (see *Install*). |
+| `GGUF model file not found` | Check `llm_model_path` in `config.yaml`. |
+| `ffmpeg` not found | Install ffmpeg and put it on `PATH` (`ffmpeg -version`). |
+| `qwen-tts is not installed` | `pip install qwen-tts`. |
+| `error: ... is corrupt: ...` | An artifact on disk failed validation. Inspect or delete the named file **and** its `state.json` entry, then re-run. |
+| `error: bible.json missing — run the writing phase first` | `audio` ran before the writing phase; use `run`. |
+| `PermissionError [WinError 5]` on a random test | A Windows file-locking flake (antivirus on a `.tmp` file) in `atomic_write`; re-run the test. |
+
 ## Notes
 
 - JSON-producing calls use llama.cpp's JSON grammar when the installed
   llama-cpp-python supports `response_format` (otherwise it is skipped
   with no error), and are still parsed and schema-checked, with bounded,
   progressively warmer retries that feed the error back.
-- Tests: `python -m pytest tests/ -v`.
+- Tests: `python -m pytest tests/ -q`.

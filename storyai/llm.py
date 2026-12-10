@@ -192,7 +192,7 @@ class LLMClient:
         except ImportError as exc:
             raise LLMError(
                 "llama-cpp-python is not installed. Install the CUDA-enabled "
-                "build using the command in INSTALL.md."
+                "build using the command in README.md (Setup)."
             ) from exc
         if self.gpu_layers != 0 and not llama_cpp.llama_supports_gpu_offload():
             raise LLMError(
