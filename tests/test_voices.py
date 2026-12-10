@@ -114,3 +114,24 @@ def test_cast_voices_recovers_from_corrupt_existing_file(tmp_path):
 
 def test_create_engine_always_selects_qwen3tts(tmp_path):
     assert isinstance(create_engine(make_config(tmp_path)), Qwen3TtsEngine)
+
+
+def test_cast_voices_completed_step_adds_characters_new_to_the_bible(tmp_path):
+    state = make_state(tmp_path)
+    first = cast_voices({"characters": [{"name": "Mara"}]}, state)
+
+    later = cast_voices(
+        {"characters": [
+            {"name": "Mara"},
+            {"name": "The System", "voice_description": "Crisp synthetic voice."},
+        ]},
+        state,
+    )
+
+    assert later["Mara"] == first["Mara"]
+    assert later["The System"] == {
+        "qwen3_voice": "voices/the system.wav",
+        "description": "Crisp synthetic voice.",
+    }
+    saved = json.loads(state.step_path("audio", 0, 0, "voices").read_text(encoding="utf-8"))
+    assert saved == later

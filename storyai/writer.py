@@ -42,6 +42,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 from storyai import metrics as prose_metrics
+from storyai.budget import shorten_words
 from storyai.chapter_plan import ChapterPlanMixin, _positive_int
 from storyai.config import Config
 from storyai.dialogue_parse import (
@@ -117,28 +118,76 @@ def _validate_scene_blocks(
             raise ValueError(
                 f"blocks[{index}] narration speaker must be {narration_speaker!r}"
             )
-        normalized.append(
-            {
-                "kind": kind,
-                "speaker": speaker,
-                "text": text.strip(),
-                "break_before": break_before or index == 0,
-                "emotion": emotion,
-                "intensity": intensity,
-            }
-        )
+        item = {
+            "kind": kind,
+            "speaker": speaker,
+            "text": text.strip(),
+            "break_before": break_before or index == 0,
+            "emotion": emotion,
+            "intensity": intensity,
+        }
+        if kind == "dialogue" and block.get("window") is True:
+            item["window"] = True
+        normalized.append(item)
     return normalized
 
 
 def _render_blocks(blocks: List[Dict[str, Any]]) -> str:
-    """Render tagged blocks as readable prose, adding quotes to speech."""
+    """Render tagged blocks as readable prose, adding quotes to speech.
+
+    A game window (a block with ``window``) is a Markdown quote of its own:
+    ``> [Class assigned: Janitor]``.
+    """
     output = ""
+    previous_window = False
     for index, block in enumerate(blocks):
+        window = bool(block.get("window"))
         if index:
-            output += "\n\n" if block["break_before"] else " "
+            new_paragraph = block["break_before"] or window or previous_window
+            output += "\n\n" if new_paragraph else " "
         text = block["text"]
-        output += f'"{text}"' if block["kind"] == "dialogue" else text
+        if window:
+            output += f"> [{text}]"
+        else:
+            output += f'"{text}"' if block["kind"] == "dialogue" else text
+        previous_window = window
     return output.strip()
+
+
+def untagged_lines(blocks: List[Dict[str, Any]], present_count: int) -> List[str]:
+    """Spoken lines whose paragraph never shows the reader who says them.
+
+    A paragraph that is only speech (no narration with a 'said' or an action)
+    relies on the hidden ``[Name]`` marker, unless it comes right after a
+    narration-only paragraph (an action beat that leads into the line). With
+    three or more people present every other such paragraph counts; with
+    two, only the fourth and later in an unbroken run of speech-only
+    paragraphs (short back-and-forth exchanges are fine). Game windows never
+    count.
+    """
+    paragraphs: List[List[Dict[str, Any]]] = []
+    for block in blocks:
+        if not paragraphs or block.get("break_before") or block.get("window"):
+            paragraphs.append([])
+        paragraphs[-1].append(block)
+    found: List[str] = []
+    run = 0
+    after_beat = False
+    for paragraph in paragraphs:
+        speech = [b for b in paragraph if b.get("kind") == "dialogue" and not b.get("window")]
+        beat = not any(b.get("kind") == "dialogue" for b in paragraph)
+        bare = bool(speech) and all(
+            b.get("kind") == "dialogue" or not str(b.get("text", "")).strip()
+            for b in paragraph
+        )
+        if bare:
+            run += 1
+            if (present_count >= 3 and not after_beat) or run >= 4:
+                found.append(str(speech[0].get("text", "")))
+        else:
+            run = 0
+        after_beat = beat
+    return found
 
 
 def _tts_segments(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -812,6 +861,14 @@ class Writer(ScenePromptMixin, ChapterPlanMixin, ContinuityMixin, RevisionMixin)
         for gram, count in prose_metrics.repeated_ngrams([measured.narration_text], top=3):
             if count >= 3:
                 issues.append(f"The phrase '{gram}' repeats {count} times; vary or cut it.")
+        untagged = untagged_lines(blocks, present_count)
+        if len(untagged) >= 2:
+            examples = "; ".join(f'"{shorten_words(line, 8)}"' for line in untagged[:3])
+            issues.append(
+                f"{len(untagged)} spoken lines don't show who says them (the reader "
+                f"never sees the [Name] markers), for example: {examples}. Add a "
+                "'said' or a short action by the speaker in the same paragraph."
+            )
         return issues
 
     def _critique(self, prose: str, card: Dict[str, Any]) -> List[str]:
@@ -829,7 +886,7 @@ class Writer(ScenePromptMixin, ChapterPlanMixin, ContinuityMixin, RevisionMixin)
             + """
 
 Respond with JSON: {"issues": [{"quote": "...", "problem": "..."}, ...]}
-List at most 4 concrete problems, only real ones, for example: the narrator repeats a feeling or explains a joke; thoughts stall the action; other characters don't push back or act; a line contradicts the scene card; the ending resolves something the next scene needs.
+List at most 4 concrete problems, only real ones, for example: the narrator repeats a feeling or explains a joke; thoughts stall the action; other characters don't push back or act; the narrator only reacts and never makes a choice; a character, class, skill or item changes name; a character is named before the narrator could know the name; something appears or attacks with no sense of where it came from; a game window is mentioned but its text is not shown; a line contradicts the scene card; the ending resolves something the next scene needs.
 "quote" must copy, word for word, the sentence from the scene the problem is about. Only for a problem with the whole scene (its goal or turn is missing) leave "quote" empty.
 Return {"issues": []} if the scene works."""
         )

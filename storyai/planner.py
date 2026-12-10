@@ -37,6 +37,7 @@ them small.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List, Optional
 
 from storyai import metrics as prose_metrics
@@ -115,6 +116,52 @@ def validate_bible(obj: Any) -> None:
             raise ValueError(
                 f"characters[{index}] missing non-empty voice_description"
             )
+
+
+#: Words in the premise or genre that mean the story has a game with windows.
+_GAME_WORDS = re.compile(r"\b(litrpg|gamelit|game|status window|system)\b", re.IGNORECASE)
+
+#: The cast card added when a game story's bible has no system character.
+SYSTEM_CHARACTER = {
+    "name": "The System",
+    "aliases": ["System"],
+    "role": "game system: the voice of every status window, notification, achievement and reward",
+    "personality": (
+        "Dry, precise and quietly mocking. Never shouts, never sympathises; "
+        "states awful facts in cheerful legalese and buries the catch in the fine print."
+    ),
+    "speech_style": (
+        "Window text: a short title, then terse lines; numbers, stats and rewards "
+        "stated plainly; a snarky one-line description at the end."
+    ),
+    "voice_description": (
+        "Androgynous, crisp synthetic voice with a mid pitch and perfectly even "
+        "pacing, like an automated announcement. Excited: a touch brighter and "
+        "faster, still level. Angry: colder and slower, clipped consonants. "
+        "Scared: never; it only gets flatter. Sad: the same even tone, slightly "
+        "softer. Sarcastic: tiny pauses before the punchline, over-precise diction."
+    ),
+}
+
+
+def ensure_system_character(bible: Any, config: Any) -> bool:
+    """Add :data:`SYSTEM_CHARACTER` to a game story's bible; True if it changed.
+
+    Game windows need their own speaker (see
+    :func:`storyai.dialogue_parse.is_window_character`); a bible whose only
+    game voice is a host or presenter would otherwise have none.
+    """
+    from storyai.dialogue_parse import is_window_character
+
+    if not isinstance(bible, dict) or not isinstance(bible.get("characters"), list):
+        return False
+    story = " ".join(str(getattr(config, key, "") or "") for key in ("premise", "genre"))
+    if not _GAME_WORDS.search(story):
+        return False
+    if any(is_window_character(c) for c in bible["characters"]):
+        return False
+    bible["characters"].append(dict(SYSTEM_CHARACTER))
+    return True
 
 
 def validate_arc(obj: Any, num_books: int) -> None:
@@ -367,7 +414,10 @@ class Planner:
         artifact is returned without any LLM call.
         """
         if self.state.is_done("plan", 0, 0, "bible"):
-            return self._read_artifact("plan", 0, 0, "bible")
+            bible = self._read_artifact("plan", 0, 0, "bible")
+            if ensure_system_character(bible, self.config):
+                write_json(self.state.step_path("plan", 0, 0, "bible"), bible)
+            return bible
 
         prompt = (
             "Write the series bible for a new book series.\n\n"
@@ -382,7 +432,7 @@ Respond with a JSON object with EXACTLY these top-level keys:
   - "name": the character's name (non-empty string)
   - "role": their role in the story (protagonist, antagonist, mentor, ...)
   - "voice_description": a non-empty string describing this character's recognizable vocal identity (gender presentation, pitch, timbre, accent, diction, and rhythm), plus how their voice changes with emotion. Give concrete delivery cues for several emotions such as excitement, anger, fear, sadness, and sarcasm (for example pitch, pace, volume, and vocal texture). Make the character sound emotionally engaged rather than flat while keeping the same recognizable voice. This description will guide Qwen3-TTS voice design.
-If the premise includes a game, system, or other entity that speaks or sends messages, include that entity as a named character with its own role and voice_description so its dialogue can use a distinct voice.
+If the premise includes a game, system, or other entity that speaks or sends messages, include that entity as a named character with its own role and voice_description so its dialogue can use a distinct voice. For a game, the voice of its status windows, notifications and achievements is a character named "The System" (role "game system"), separate from any host or presenter.
 Also give each character, where it fits:
   - "aliases": a list of other names, nicknames or short forms the story uses for them (for example a first name alone)
   - "personality": 2-3 concrete traits and how they show in behaviour
@@ -399,6 +449,7 @@ Include enough supporting characters (allies, rivals, a face for the antagonist 
             prompt, system=_PLANNER_SYSTEM, schema_validator=validate_bible,
             **self._plan_sampling(),
         )
+        ensure_system_character(bible, self.config)
         self._finish_step("plan", 0, 0, "bible", bible)
         return bible
 
@@ -748,7 +799,7 @@ Each chapter object MUST have:
 - "type": one of {", ".join(CHAPTER_TYPES)}
 - "target_words": this chapter's length, between {cfg.chapter_words_min} and {cfg.chapter_words_max} words. Fights and chases are short and punchy; set pieces and reveals can run longer; breathers are short. Lengths should vary.
 - "end_hook": one sentence: the question, threat or turn the chapter ends on
-Rules: every chapter must change something; connect chapters by cause and effect; vary chapter types (never three of the same type in a row); never repeat an earlier chapter's situation or joke; place the reveals where the plan says."""
+Rules: chapter 1 opens on the hook and makes the situation clear early (what happened, the rules that matter, what is at stake), shown through events, not explained; the protagonist makes at least one real choice in every chapter; every chapter must change something; connect chapters by cause and effect; vary chapter types (never three of the same type in a row); never repeat an earlier chapter's situation or joke; place the reveals where the plan says."""
 
     def _outline_validator(self, book_num: int):
         """Outline check: fields, plus a chapter count that can fit the budget.

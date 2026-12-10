@@ -123,13 +123,21 @@ class ChapterPlanMixin:
         interiority_rule = _INTERIORITY_RULES.get(
             self.config.interiority, _INTERIORITY_RULES["medium"]
         )
+        opening = (
+            "\nThis is the first chapter: within its first scene the reader must learn "
+            "what has happened, the rules that matter and what is at stake, shown "
+            "through events (in a game story, also the game's own windows and "
+            "announcements), not a lecture. "
+            "Show what the viewpoint character's class or problem actually is.\n"
+            if chapter == 1 else ""
+        )
         head = (
             f"Plan the scenes of chapter {chapter} (about {target} words).\n\n"
             f"Genre: {self.config.genre}\nPoint of view: {pov} (first person)\n"
             if narration_speaker != "narrator" else
             f"Plan the scenes of chapter {chapter} (about {target} words).\n\n"
             f"Genre: {self.config.genre}\n"
-        )
+        ) + opening
         build = lambda budget: head + (  # noqa: E731 - rebuilt per ledger budget
 
             "\nCast:\n" + compact_cast(bible)
@@ -162,7 +170,7 @@ Each scene object MUST have:
 - "target_words": this scene's length; the scenes add up to about {target} words
 - "ends_with": the line of action or tension the scene ends on
 - "advances" and "resolves": lists of thread IDs (like "T3") from the open threads below that this scene moves forward or settles; empty lists if none
-Scenes connect by cause and effect. Don't reuse jokes or situations from the ledger. Don't resolve open threads early unless this chapter's summary does or the thread list says it must be resolved now."""
+Scenes connect by cause and effect. In at least one scene {pov} makes a choice or takes an action that changes what happens; {pov} is never only pushed around. A character's name is used only after {pov} learns it (in the scene where that happens, say how). Don't reuse jokes or situations from the ledger. Don't resolve open threads early unless this chapter's summary does or the thread list says it must be resolved now."""
             + ("\n\nOpen threads and set-ups (IDs):\n" + threads_block if threads_block else "")
         )
         prompt = fit_prompt(self.llm, build, 2048, budgets=(12000, 8000, 5000, 2500, 1200))

@@ -22,6 +22,11 @@ changed by the parse:
 
 Square brackets that are not markers (for example a LitRPG window
 ``[Quest Complete]``) stay in the narration untouched.
+
+Lines spoken by a game-system character (a cast member whose name or role
+says "system", see :func:`is_window_character`) are game windows: their
+blocks get ``"window": True`` and start a paragraph of their own, so the
+text renders them as a window and the audio gives them the system's voice.
 """
 
 from __future__ import annotations
@@ -37,6 +42,7 @@ __all__ = [
     "parse_prose",
     "text_preserved",
     "resolve_unresolved",
+    "is_window_character",
     "SPEECH_VERBS",
 ]
 
@@ -56,6 +62,14 @@ _GENERIC_PARTS = {"the", "a", "an", "of", "and", "mr", "mrs", "ms", "dr", "sir"}
 #: Marker words meaning "the first-person narrator".
 _SELF_WORDS = {"i", "me", "myself", "narrator", "self"}
 
+def is_window_character(character: Any) -> bool:
+    """True for the cast member who voices game windows (name or role says "system")."""
+    if not isinstance(character, dict):
+        return False
+    text = " ".join(str(character.get(key, "")) for key in ("name", "role")).casefold()
+    return bool(re.search(r"\bsystem\b", text))
+
+
 _MARKER_RE = re.compile(r"\[([^\[\]\n]{1,60})\]")
 _QUOTE_RE = re.compile(r'"([^"]*)("|$)')
 _ALNUM_RE = re.compile(r"[A-Za-z0-9]")
@@ -68,6 +82,8 @@ class CastIndex:
     names: List[str]
     narration_speaker: str
     first_person: bool
+    #: Cast names whose lines are game windows (see :func:`is_window_character`).
+    window_speakers: set = field(default_factory=set)
     _exact: Dict[str, str] = field(default_factory=dict)
     _parts: Dict[str, set] = field(default_factory=dict)
 
@@ -87,6 +103,8 @@ class CastIndex:
                 continue
             name = name.strip()
             index.names.append(name)
+            if is_window_character(character):
+                index.window_speakers.add(name)
             index._exact[name.casefold()] = name
             aliases = character.get("aliases")
             if isinstance(aliases, str):
@@ -339,8 +357,20 @@ def parse_prose(prose: str, cast: CastIndex) -> ParseResult:
         for index, block, _ in para_blocks:
             if block["kind"] == "dialogue" and block["speaker"] is None:
                 unresolved.append(index)
+            _mark_window(blocks, index, cast)
 
     return ParseResult(blocks, unresolved, paragraphs_for_blocks, notes)
+
+
+def _mark_window(blocks: List[Dict[str, Any]], index: int, cast: CastIndex) -> None:
+    """Flag a game-window line; it and the block after it start new paragraphs."""
+    block = blocks[index]
+    if block["kind"] != "dialogue" or block["speaker"] not in cast.window_speakers:
+        return
+    block["window"] = True
+    block["break_before"] = True
+    if index + 1 < len(blocks):
+        blocks[index + 1]["break_before"] = True
 
 
 def _alnum(text: str) -> str:
@@ -367,6 +397,7 @@ def resolve_unresolved(result: ParseResult, labels: Dict[int, str], cast: CastIn
         speaker = cast.resolve(label) if isinstance(label, str) else None
         if speaker is not None:
             result.blocks[index]["speaker"] = speaker
+            _mark_window(result.blocks, index, cast)
             result.notes.append(
                 f"labeller chose {speaker!r}: {result.blocks[index]['text'][:40]!r}"
             )

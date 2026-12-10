@@ -298,6 +298,12 @@ def measure_blocks(
             count = len(_words(text))
             metrics.words += count
             all_parts.append(text)
+            if block.get("window"):
+                # A game window is neither speech nor the narrator's thoughts.
+                if stretch:
+                    stretches.append(" ".join(stretch))
+                stretch = []
+                continue
             if block.get("kind") == "dialogue":
                 metrics.dialogue_words += count
                 if stretch:

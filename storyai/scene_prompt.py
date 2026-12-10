@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional
 from storyai import memory as scene_memory
 from storyai.budget import fits, shorten_words
 from storyai.config import Config
+from storyai.dialogue_parse import is_window_character
 from storyai.progress import log_event
 
 #: Number of trailing words carried into the continuation section of a scene
@@ -338,8 +339,19 @@ class ScenePromptMixin:
             "want things too: let them argue, push back, and make choices.",
             f"- Aim for about {round(share * 100)}% of the words to be spoken "
             "out loud (dialogue), unless the scene is a solo moment.",
-            "- Make clear who is speaking: put a short action or a 'said' "
-            "next to spoken lines when it isn't obvious.",
+            "- The reader never sees the [Name] markers, so the prose itself must "
+            "show who speaks. When three or more people are in the scene, every "
+            "spoken line gets a 'said' or a short action by the speaker in the same "
+            "paragraph. With two people, tag at least every third line.",
+            f"- {pov_name} drives the scene: tries things, makes choices and acts, "
+            "not only reacts while others push him around.",
+            f"- Name a character in narration only once {pov_name} knows the name "
+            "(they say it, someone else does, or a window shows it). Before that, "
+            "describe them ('the guy in gold armor').",
+            "- Keep every name the same once it is used: characters, classes, skills, "
+            "items, places. Never switch one for a similar word.",
+            "- Every surprise must make sense when it happens: if something attacks, "
+            "show where it came from; if something appears, show what it is.",
             "- Thoughts are short and lead straight to what happens next. "
             "Never repeat a feeling, joke or image already used in this chapter.",
         ]
@@ -464,11 +476,17 @@ class ScenePromptMixin:
             and isinstance(character.get("name"), str)
             and character["name"].strip()
         ]
-        game_speakers = [
+        window_speakers = [
+            character["name"]
+            for character in characters
+            if is_window_character(character) and isinstance(character.get("name"), str)
+        ]
+        game_speakers = window_speakers + [
             character["name"]
             for character in characters
             if isinstance(character, dict)
             and isinstance(character.get("name"), str)
+            and character["name"] not in window_speakers
             and any(
                 marker in " ".join(
                     str(character.get(field, "")) for field in ("name", "role")
@@ -493,7 +511,21 @@ class ScenePromptMixin:
                 f"Use [{narration_speaker}] for {narration_speaker}'s own spoken lines. "
                 f"Thoughts and descriptions are plain narration with no marker."
             )
-        if game_speakers:
+        if window_speakers:
+            system = window_speakers[0]
+            format_lines.append(
+                f"Game windows, notifications, achievements and rewards are {system}'s "
+                f"lines: put each window on its own line as [{system}] \"...\" and write "
+                "out exactly what the window says, never only that a window appeared. "
+                "A window has a short title, then the facts (class, stats, numbers, "
+                "rules, the reward and its catch), often ending on a dry, snarky "
+                f"one-line remark in {system}'s voice. Example: [{system}] \"Achievement "
+                "unlocked: First Blood (Yours). You were hit before you hit anything. "
+                "Reward: a bronze box. It is empty. That's the reward.\" "
+                f"Then {pov_name} reacts. Earlier windows show in the text as lines starting "
+                "with '>'; write new ones with the marker, not with '>'."
+            )
+        elif game_speakers:
             format_lines.append(
                 "Game windows, announcements and system messages are spoken by "
                 f"{game_speakers[0]}: write them as [{game_speakers[0]}] \"Quest complete.\""

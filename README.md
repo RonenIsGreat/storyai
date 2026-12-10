@@ -33,11 +33,16 @@ run-state file, so **resume = re-scan of completed artifacts**.
      every scene drafted as **plain prose** with an inline speaker marker
      before every spoken line (`[Sarah] "Move," she said.`) → markers parsed
      in code into speaker-tagged blocks (unmarked lines: the prose's own
-     dialogue tags, then a small labelling call, then the narrator) →
+     dialogue tags, then a small labelling call, then the narrator). In a
+     game story the cast always has a **The System** character (added to
+     the bible if the planner left it out): its lines are game windows,
+     written out word for word, shown in the Markdown as `> [Class
+     assigned: Janitor ...]` and read in the System's own voice →
      then, for all the chapter's scenes together, a cut pass that deletes
      padding sentences an editor names and an editor whose every issue
      must quote the draft → each scene's checks (`avoid_patterns`,
-     dialogue share, runs of thought sentences, repeated feelings, phrases
+     dialogue share, spoken lines that don't show who says them, runs of
+     thought sentences, repeated feelings, phrases
      repeated within the scene or from earlier chapters, length) plus the
      editor's issues → at most `review.max_revisions` rewrites of the
      scenes that need one → an emotion and intensity for every line →

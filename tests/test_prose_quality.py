@@ -265,7 +265,8 @@ def test_scene_prompt_asks_for_speaker_markers_including_pov(tmp_path):
     prompts, _ = prompts_for(tmp_path)
     assert "Write the scene as plain prose" in prompts[0]
     assert "Use [Daniel Hayes] for Daniel Hayes's own spoken lines." in prompts[0]
-    assert '[The System] "Quest complete."' in prompts[0]
+    assert '[The System] "Achievement unlocked' in prompts[0]
+    assert "write out exactly what the window says" in prompts[0]
     assert "Return ONLY a JSON object" not in prompts[0]
 
 

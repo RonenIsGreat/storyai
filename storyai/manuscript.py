@@ -85,10 +85,17 @@ def markdown_document(meta: Any, chapters: List[List[str]]) -> str:
 
 
 def _paragraphs_xhtml(text: str) -> str:
-    return "\n".join(
-        f"<p>{escape(' '.join(p.split()))}</p>"
-        for p in text.split("\n\n") if p.strip()
-    )
+    """Paragraphs as XHTML; a ``> `` paragraph (a game window) is a blockquote."""
+    parts = []
+    for paragraph in text.split("\n\n"):
+        words = " ".join(paragraph.split())
+        if not words:
+            continue
+        if words.startswith("> "):
+            parts.append(f"<blockquote><p>{escape(words[2:])}</p></blockquote>")
+        else:
+            parts.append(f"<p>{escape(words)}</p>")
+    return "\n".join(parts)
 
 
 def _xhtml(title: str, body: str, lang: str) -> str:

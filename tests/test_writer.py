@@ -322,8 +322,8 @@ def test_game_message_uses_game_character_voice_in_script(tmp_path):
         "intensity": "low",
     }
     first_prompt = llm.complete.call_args_list[0].args[0]
-    assert "Game windows, announcements and system messages are spoken by" in first_prompt
-    assert f'[{system_name}] "Quest complete."' in first_prompt
+    assert f"Game windows, notifications, achievements and rewards are {system_name}'s" in first_prompt
+    assert f'[{system_name}] "Achievement unlocked' in first_prompt
 
 
 # ---------------------------------------------------------------------------

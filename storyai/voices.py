@@ -28,7 +28,20 @@ def cast_voices(bible: dict, state: RunState) -> Dict[str, dict]:
     """
     path = state.step_path("audio", 0, 0, "voices")
     if state.is_done("audio", 0, 0, "voices"):
-        return json.loads(path.read_text(encoding="utf-8"))
+        mapping = json.loads(path.read_text(encoding="utf-8"))
+        # A character added to the bible later (e.g. The System) gets a voice too.
+        added = False
+        for character in bible.get("characters", []):
+            name = character.get("name") if isinstance(character, dict) else None
+            if isinstance(name, str) and name.strip() and name.strip() not in mapping:
+                mapping[name.strip()] = {
+                    "qwen3_voice": f"voices/{name.strip().lower()}.wav",
+                    "description": character.get("voice_description") or "",
+                }
+                added = True
+        if added:
+            write_json(path, mapping)
+        return mapping
 
     existing: Dict[str, dict] = {}
     if path.is_file():
