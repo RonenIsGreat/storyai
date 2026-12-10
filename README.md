@@ -221,11 +221,57 @@ The pipeline is built to finish a whole series without anyone watching:
   plan; a failed book summary joins the chapter summaries; a failed chapter
   plan is retried with less context; a failed outline review or scene
   revision keeps the draft. Each is logged as `event=fallback`.
+- **Refusal check.** A draft or rewrite that is a refusal ("I can't write
+  that scene") or carries notes to the reader ("Here is the revised
+  scene:", "Let me know if you'd like changes") is rejected and redrafted
+  (`event=refusal`). Spoken lines and ordinary first-person narration
+  ("I can't do this") are not flagged. A model that quietly writes a tamer
+  joke cannot be detected; read a trial to judge that.
 - **Run report.** Each book gets `report.md` (in its library folder, and
   `output/series/report_book_XX.md`/`.json`): every step that was skipped
   or worked around, per-chapter metrics and scores, the book editor's
   rewrites and the threads still open. The dashboard's **Run health**
   panel shows the same counts live, per book, with the latest issues.
+
+## A second model as reviewer
+
+A model reviewing its own writing tends to go easy on it. With
+`review_model_path` set, a second model does the reviewing (scene
+critiques, the cut pass, the continuity audit, chapter scores, the outline
+review and the book review) and the writer keeps drafting, revising,
+summarizing and the ledger.
+
+Two models do not fit on a 16 GB GPU together, so they take turns: only one
+is loaded at a time. Each chapter is drafted first, then the reviewer cuts
+and critiques every scene, then the writer revises the scenes that need it
+and labels emotions, then the reviewer audits and scores the chapter. That
+is about four model switches per chapter, a few seconds each when the GGUF
+files stay in the system's file cache. Each scene's stage is saved, so a
+resumed run picks up at the right scene and batch. `ping` checks both
+models.
+
+```yaml
+llm_model_path: "C:/AI/Models/gemma-4-26B-A4B-it-IQ4_XS.gguf"
+review_model_path: "C:/AI/Models/Mistral-Small-3.2-24B-Instruct-2506-IQ4_XS.gguf"
+```
+
+### Model bake-off
+
+To compare writer models, give each one its own config file and output
+folder and run the same trial:
+
+```powershell
+copy config.yaml bake-gemma26b.yaml   # then change llm_model_path in the copy
+python -m storyai.main --config config.yaml        --output bake/gemma12b run --chapters 3
+python -m storyai.main --config bake-gemma26b.yaml --output bake/gemma26b run --chapters 3
+python -m storyai.main --config bake-mistral.yaml  --output bake/mistral  run --chapters 3
+python -m storyai.metrics bake/gemma26b/output/book_01/chapters --config bake-gemma26b.yaml
+```
+
+Then read the chapters, listen to the MP3s and compare each folder's
+`output/book_01/report.md`. The series bible and plan are generated per
+folder, so each trial is a different story with the same premise; judge
+the prose, not the plot.
 
 ## Resume behaviour
 
@@ -258,6 +304,8 @@ Edit `config.yaml`:
 | `llm_model_path`   | Local GGUF model file                      |
 | `llm_context_size` | Model context window (default `12288`)     |
 | `llm_gpu_layers`   | GPU layers (`-1` = all; `0` = CPU)         |
+| `review_model_path` | *(optional)* a second GGUF that reviews: scene critiques, the cut pass, the continuity audit, chapter scores, the outline review and the book review. See *A second model as reviewer* |
+| `review_context_size`, `review_gpu_layers` | *(optional)* the reviewer's context and GPU layers (default: the writer's) |
 | `avoid_phrases`    | *(optional, not needed)* exact phrases to ban; repeated phrases are already found and flagged automatically |
 | `tense`            | *(optional)* narrative tense (default `past tense`) |
 | `voice_sample`     | *(optional)* a sample of the narration voice put into every scene prompt as an example to match. Left out (or `auto`), it is written once per series from the POV, tone and the narrator's bible card, checked like a scene (retried up to twice) and saved to `output/series/voice_sample.md`. Your own text (up to 400 words) overrides it; `off` uses none |
@@ -393,6 +441,8 @@ python -m storyai.main --config config.yaml run
 Global flag (accepted before the subcommand):
 
 - `--config PATH` — config YAML path (default: `config.yaml`).
+- `--output DIR` — folder that holds `output/` and `final/` (default: the
+  current folder). Give each model its own folder for a bake-off.
 
 Subcommands:
 

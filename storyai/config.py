@@ -5,7 +5,10 @@ validates the values:
 
 - ``num_books`` / ``chapters_per_book`` / ``words_per_chapter`` must be
   positive integers;
-- ``llm_model_path`` must name a local GGUF model;
+- ``llm_model_path`` must name a local GGUF model; the optional
+  ``review_model_path`` names a second GGUF that reviews, critiques and
+  scores the writer's work (``review_context_size`` / ``review_gpu_layers``
+  default to the writer's settings);
 - missing required keys raise :class:`ConfigError`.
 
 ``avoid_phrases`` is optional (style rules the writer must avoid) and
@@ -177,6 +180,10 @@ class Config:
     llm_model_path: str
     llm_context_size: int = 12288
     llm_gpu_layers: int = -1
+    # optional second model for critiques, cuts, audits and scores ("" = off)
+    review_model_path: str = ""
+    review_context_size: Optional[int] = None
+    review_gpu_layers: Optional[int] = None
     avoid_phrases: Tuple[str, ...] = ()
     tense: str = DEFAULT_TENSE
     dialogue_share: float = DEFAULT_DIALOGUE_SHARE
@@ -322,6 +329,35 @@ class Config:
                 f"integer, got {llm_gpu_layers!r}"
             )
 
+        review_model_path = raw.get("review_model_path") or ""
+        if not isinstance(review_model_path, str) or (
+            review_model_path and not review_model_path.lower().endswith(".gguf")
+        ):
+            raise ConfigError(
+                "config key 'review_model_path' must point to a .gguf file, "
+                f"got {review_model_path!r}"
+            )
+        review_context_size = raw.get("review_context_size")
+        if review_context_size is not None and (
+            not isinstance(review_context_size, int)
+            or isinstance(review_context_size, bool)
+            or review_context_size < 1024
+        ):
+            raise ConfigError(
+                "config key 'review_context_size' must be an integer >= 1024, "
+                f"got {review_context_size!r}"
+            )
+        review_gpu_layers = raw.get("review_gpu_layers")
+        if review_gpu_layers is not None and (
+            not isinstance(review_gpu_layers, int)
+            or isinstance(review_gpu_layers, bool)
+            or review_gpu_layers < -1
+        ):
+            raise ConfigError(
+                "config key 'review_gpu_layers' must be -1 (all) or a non-negative "
+                f"integer, got {review_gpu_layers!r}"
+            )
+
         avoid_phrases = raw.get("avoid_phrases", [])
         if avoid_phrases is None:
             avoid_phrases = []
@@ -449,6 +485,9 @@ class Config:
             llm_model_path=llm_model_path,
             llm_context_size=llm_context_size,
             llm_gpu_layers=llm_gpu_layers,
+            review_model_path=review_model_path.strip(),
+            review_context_size=review_context_size,
+            review_gpu_layers=review_gpu_layers,
             avoid_phrases=tuple(avoid_phrases),
             tense=tense.strip(),
             dialogue_share=float(dialogue_share),
@@ -503,6 +542,22 @@ class Config:
         )
 
     @property
+    def has_reviewer(self) -> bool:
+        """True when a second model (``review_model_path``) does the reviewing."""
+        return bool(self.review_model_path) and (
+            self.review_model_path.replace("\\", "/").casefold()
+            != self.llm_model_path.replace("\\", "/").casefold()
+        )
+
+    @property
+    def reviewer_context_size(self) -> int:
+        return self.review_context_size or self.llm_context_size
+
+    @property
+    def reviewer_gpu_layers(self) -> int:
+        return self.llm_gpu_layers if self.review_gpu_layers is None else self.review_gpu_layers
+
+    @property
     def trial_active(self) -> bool:
         """True when ``trial.chapters`` limits the run to book 1's first chapters."""
         return self.trial_chapters > 0
@@ -551,6 +606,9 @@ class Config:
         }
         if not data["series_title"]:
             data.pop("series_title")
+        for key in ("review_model_path", "review_context_size", "review_gpu_layers"):
+            if data[key] in ("", None):
+                data.pop(key)
         trial = {"chapters": data.pop("trial_chapters"), "audio": data.pop("trial_audio")}
         if self.trial_active:
             data["trial"] = trial

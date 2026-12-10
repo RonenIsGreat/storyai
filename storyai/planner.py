@@ -355,10 +355,14 @@ class Planner:
     planner at a temp output tree and a mocked LLM.
     """
 
-    def __init__(self, config: Config, state: RunState, llm: LLMClient) -> None:
+    def __init__(
+        self, config: Config, state: RunState, llm: LLMClient, review_llm: Any = None
+    ) -> None:
         self.config = config
         self.state = state
         self.llm = llm
+        #: Critiques the outline (the reviewer model when one is configured).
+        self.review_llm = review_llm if review_llm is not None else llm
 
     # ------------------------------------------------------------------
     # Helpers
@@ -976,7 +980,7 @@ List at most 8 concrete problems, each naming the chapter numbers involved, for 
 Return {"issues": []} if the outline is already strong."""
             )
             try:
-                critique = self.llm.complete_json(
+                critique = self.review_llm.complete_json(
                     critique_prompt,
                     system=_PLANNER_SYSTEM,
                     schema_validator=_validate_issues,

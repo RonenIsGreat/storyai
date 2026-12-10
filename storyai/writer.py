@@ -121,6 +121,7 @@ from storyai import metrics as prose_metrics
 from storyai.budget import dedupe_characters, fit_prompt, fits, ledger_text, shorten_words
 from storyai.llm import LLMClient, LLMError, strip_code_fences
 from storyai.progress import log_event
+from storyai.refusal import refusal_reason
 from storyai.revision import RevisionMixin, find_quote, quoted_issues
 from storyai import memory as scene_memory
 from storyai.state import RunState, atomic_write, write_json
@@ -470,13 +471,27 @@ class Writer(RevisionMixin):
     at a temp output tree and a mocked LLM.
     """
 
-    def __init__(self, config: Config, state: RunState, llm: LLMClient) -> None:
+    def __init__(
+        self, config: Config, state: RunState, llm: LLMClient, review_llm: Any = None
+    ) -> None:
         self.config = config
         self.state = state
         self.llm = llm
+        #: The model that critiques, cuts, audits and scores. The writer's own
+        #: model unless ``review_model_path`` sets a second one; then each
+        #: chapter is drafted, reviewed and revised in batches
+        #: (:meth:`_batch_review`) so the two models switch rarely.
+        self.review_llm = review_llm if review_llm is not None else llm
+        #: Model for the small speaker-labelling call (None = the writer).
+        self._speaker_llm: Any = None
         #: Optional callback that receives a short activity line (the
         #: progress display's "what is happening now").
         self.report: Optional[Any] = None
+
+    @property
+    def split_review(self) -> bool:
+        """True when a separate reviewer model is in use."""
+        return self.review_llm is not self.llm
 
     def _say(self, text: str) -> None:
         if callable(self.report):
@@ -1005,6 +1020,7 @@ class Writer(RevisionMixin):
             blocks, prose, review = self._draft_scene(
                 prompt, target_words, card, ctx.cast, ctx.character_names,
                 ctx.narration_speaker, present, index,
+                defer_review=self.split_review,
             )
             record: Dict[str, Any] = {"blocks": blocks, "prose": prose}
             if review is not None:
@@ -1021,6 +1037,9 @@ class Writer(RevisionMixin):
             existing_text = ctx.persist()
 
         write_json(ctx.sidecar_path, list(range(len(cards))))
+        if self.split_review:
+            self._batch_review(ctx)
+            existing_text = ctx.persist()
         if self.config.review_enabled:
             self._post_process_chapter(ctx)
             existing_text = ctx.persist()
@@ -1291,8 +1310,14 @@ class Writer(RevisionMixin):
         narration_speaker: str,
         present_names: List[str],
         index: int,
+        defer_review: bool = False,
     ) -> tuple[List[Dict[str, Any]], str, Optional[Dict[str, Any]]]:
-        """Draft one scene, resolve speakers, review/revise, label emotions."""
+        """Draft one scene, resolve speakers, review/revise, label emotions.
+
+        With *defer_review* (a separate reviewer model) only the draft is
+        made here; :meth:`_batch_review` reviews, revises and labels the
+        chapter's scenes together once all are drafted.
+        """
         max_tokens = self._scene_max_tokens(target_words)
         last_error = ""
         parsed = None
@@ -1317,6 +1342,11 @@ class Writer(RevisionMixin):
                 f"after 3 attempts: {last_error}"
             )
         blocks, prose, notes = parsed
+        if defer_review:
+            deferred: Dict[str, Any] = {"stage": "drafted"}
+            if notes:
+                deferred["speaker_notes"] = notes
+            return blocks, prose, deferred
         review = None
         if self.config.review_enabled:
             self._say(f"Reviewing scene {index + 1}")
@@ -1367,6 +1397,14 @@ class Writer(RevisionMixin):
         prose = clean_draft(raw)
         if not prose.strip():
             raise ValueError("the response was empty")
+        reason = refusal_reason(prose)
+        if reason:
+            location = getattr(self, "_log_location", None) or ()
+            log_event(self.state.root, "refusal", f"response {reason}", *location)
+            raise ValueError(
+                f"the response {reason}. Write only the scene itself as story prose, "
+                "with no notes, refusals or comments to the reader"
+            )
         result = parse_prose(prose, cast)
         if not result.blocks:
             raise ValueError("the response had no story text")
@@ -1409,7 +1447,7 @@ class Writer(RevisionMixin):
             + '\n\nRespond with JSON: {"speakers": [{"line": 1, "speaker": "<name or unknown>"}]}'
         )
         try:
-            payload = self.llm.complete_json(
+            payload = (self._speaker_llm or self.llm).complete_json(
                 prompt, max_tokens=64 + 24 * len(lines), temperature=0.1
             )
         except (LLMError, ValueError, TypeError):
@@ -1523,7 +1561,7 @@ List at most 4 concrete problems, only real ones, for example: the narrator repe
 Return {"issues": []} if the scene works."""
         )
         try:
-            payload = self.llm.complete_json(
+            payload = self.review_llm.complete_json(
                 prompt, max_tokens=640, temperature=self.config.json_temperature
             )
         except (LLMError, ValueError, TypeError):

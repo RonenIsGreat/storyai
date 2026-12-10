@@ -164,5 +164,9 @@ tts:
   whisper_gain_db: -4.0     # whispered lines a little quieter
   shout_gain_db: 3.0        # shouted lines a little louder
 llm_model_path: "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf"
+# Optional second model that reviews the writer's work (critiques, cuts,
+# continuity audit, chapter scores, book review). It takes turns with the
+# writer on the GPU, so both don't need to fit at once. See README.md.
+# review_model_path: "C:/AI/Models/Mistral-Small-3.2-24B-Instruct-2506-IQ4_XS.gguf"
 llm_context_size: 12288
 llm_gpu_layers: -1

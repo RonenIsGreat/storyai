@@ -25,6 +25,8 @@ from typing import Any, Callable, Dict, List, Optional
 __all__ = [
     "LLMError",
     "LLMClient",
+    "ModelPool",
+    "RoleLLM",
     "strip_code_fences",
     "validate_schema",
 ]
@@ -576,3 +578,68 @@ def _cut_to_last_sentence(text: Optional[str]) -> str:
     if not ends:
         return ""
     return text[: ends[-1].end()].strip()
+
+
+class ModelPool:
+    """Several GGUF models that take turns on one GPU.
+
+    A writer and a reviewer model do not both fit in 16 GB, so only the
+    model in use is loaded: asking for another role closes the current one
+    first (its GPU memory is released) and the next call loads the new one.
+    The pipeline groups each role's calls (a chapter's drafts, then all its
+    reviews, then the revisions) so a chapter needs only a few switches.
+    """
+
+    def __init__(self, clients: Dict[str, "LLMClient"]) -> None:
+        self.clients = dict(clients)
+        self.active: Optional[str] = None
+        #: Times the loaded model changed (the first load is not counted).
+        self.switches = 0
+
+    def use(self, role: str) -> "LLMClient":
+        if role != self.active:
+            for name, client in self.clients.items():
+                if name != role:
+                    client.close()
+            if self.active is not None:
+                self.switches += 1
+            self.active = role
+        return self.clients[role]
+
+    def close(self) -> None:
+        for client in self.clients.values():
+            client.close()
+        self.active = None
+
+
+class RoleLLM:
+    """One role (``writer`` or ``reviewer``) of a :class:`ModelPool`, with the
+    :class:`LLMClient` interface the pipeline uses."""
+
+    def __init__(self, pool: ModelPool, role: str) -> None:
+        self.pool = pool
+        self.role = role
+
+    @property
+    def truncations(self) -> int:
+        return self.pool.clients[self.role].truncations
+
+    @property
+    def context_size(self) -> int:
+        return self.pool.clients[self.role].context_size
+
+    def complete(self, *args: Any, **kwargs: Any) -> str:
+        return self.pool.use(self.role).complete(*args, **kwargs)
+
+    def complete_json(self, *args: Any, **kwargs: Any) -> Any:
+        return self.pool.use(self.role).complete_json(*args, **kwargs)
+
+    def count_tokens(self, text: str) -> Optional[int]:
+        return self.pool.use(self.role).count_tokens(text)
+
+    def available_output_tokens(self, prompt: str, system: Optional[str] = None) -> int:
+        return self.pool.use(self.role).available_output_tokens(prompt, system)
+
+    def close(self) -> None:
+        """Release every model of the pool (before the audio phase)."""
+        self.pool.close()

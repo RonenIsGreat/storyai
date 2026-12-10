@@ -52,7 +52,7 @@ from .finalize import BookMeta, finalize_book
 from . import memory as scene_memory
 from . import metrics as prose_metrics
 from .threads import ThreadBook
-from .llm import LLMClient
+from .llm import LLMClient, ModelPool, RoleLLM
 from .planner import Planner, rebalance_targets
 from .preflight import preflight
 from .progress import ProgressReporter, log_event
@@ -373,8 +373,13 @@ def run_pipeline(
     reporter: Optional[ProgressReporter] = None,
     run=None,
     export: str = "m4b",
+    review_llm: Any = None,
+    final_root: Path = Path("final"),
 ) -> None:
     """Run the full pipeline (write, audio, finalize) for the series.
+
+    *review_llm* (optional) is the reviewer model's client; see
+    :func:`make_models`. Finished books go under *final_root*.
 
     With ``config.trial_active`` only book 1 runs: it is fully planned
     (book plan, outline, title), then only its first ``trial_chapters``
@@ -400,8 +405,8 @@ def run_pipeline(
         )
         reporter.start(config.num_books, config.total_chapters)
 
-    planner = Planner(config, state, llm)
-    writer = Writer(config, state, llm)
+    planner = Planner(config, state, llm, review_llm)
+    writer = Writer(config, state, llm, review_llm)
     writer.report = getattr(reporter, "set_detail", None)
     _setup_progress(reporter, config, state)
 
@@ -596,7 +601,7 @@ def run_pipeline(
         reporter.set_step("finalize")
         _write_book_report(config, state, book, num_chapters, book_title)
         finalize_book(
-            state, book, book_title, final_root=Path("final"), num_chapters=num_chapters,
+            state, book, book_title, final_root=final_root, num_chapters=num_chapters,
             meta=_book_meta(config, state, planner, book, book_title, outline, cover),
         )
 
@@ -786,6 +791,29 @@ def show_status(state: RunState) -> None:
     print(f"{done_count} of {len(steps)} done")
 
 
+def make_models(config: Config) -> tuple:
+    """``(writer, reviewer)`` clients for a run.
+
+    Without ``review_model_path`` the reviewer is ``None`` and one
+    :class:`LLMClient` does everything. With it, both roles share a
+    :class:`ModelPool`, so only one model is on the GPU at a time.
+    """
+    writer = LLMClient(
+        config.llm_model_path,
+        context_size=config.llm_context_size,
+        gpu_layers=config.llm_gpu_layers,
+    )
+    if not config.has_reviewer:
+        return writer, None
+    reviewer = LLMClient(
+        config.review_model_path,
+        context_size=config.reviewer_context_size,
+        gpu_layers=config.reviewer_gpu_layers,
+    )
+    pool = ModelPool({"writer": writer, "reviewer": reviewer})
+    return RoleLLM(pool, "writer"), RoleLLM(pool, "reviewer")
+
+
 def ping(config: Config) -> str:
     """Send a trivial prompt to the LLM and print the reply."""
     llm = LLMClient(
@@ -796,9 +824,19 @@ def ping(config: Config) -> str:
     try:
         reply = llm.complete("Say hello")
         print(reply)
-        return reply
     finally:
         _release_model(llm)
+    if config.has_reviewer:
+        reviewer = LLMClient(
+            config.review_model_path,
+            context_size=config.reviewer_context_size,
+            gpu_layers=config.reviewer_gpu_layers,
+        )
+        try:
+            print(f"Reviewer: {reviewer.complete('Say hello')}")
+        finally:
+            _release_model(reviewer)
+    return reply
 
 
 def _apply_run_options(config: Config, args: argparse.Namespace) -> Config:
@@ -863,6 +901,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=DEFAULT_CONFIG,
         help=f"config YAML path (default: {DEFAULT_CONFIG})",
     )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path("."),
+        metavar="DIR",
+        help="folder that holds output/ (work in progress) and final/ (finished "
+        "books); default: the current folder. Use one per model for a bake-off.",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     run_cmd = sub.add_parser("run", help="run the full pipeline (writing + audio)")
     run_cmd.add_argument(
@@ -913,7 +959,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         config = Config.load(args.config)
-        state = RunState(root=Path("output"), config=config)
+        base = Path(args.output)
+        state = RunState(root=base / "output", config=config)
 
         if args.command == "status":
             show_status(state)
@@ -981,11 +1028,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
 
         # run
-        llm = LLMClient(
-            config.llm_model_path,
-            context_size=config.llm_context_size,
-            gpu_layers=config.llm_gpu_layers,
-        )
+        llm, review_llm = make_models(config)
+        if review_llm is not None:
+            print(
+                f"Writer model:   {config.llm_model_path}\n"
+                f"Reviewer model: {config.review_model_path} "
+                "(the two take turns on the GPU)"
+            )
         dashboard = ProgressDashboard()
         dashboard_url = dashboard.start()
         reporter = ProgressReporter(
@@ -999,8 +1048,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         _open_dashboard(dashboard_url)
         reporter.start(total_books, total_chapters)
         try:
+            extra = {"review_llm": review_llm} if review_llm is not None else {}
+            if base != Path("."):
+                extra["final_root"] = base / "final"
             run_pipeline(
-                config, state, llm, engine, reporter=reporter, export=args.export
+                config, state, llm, engine, reporter=reporter, export=args.export, **extra
             )
         except Exception:
             if reporter is not None:

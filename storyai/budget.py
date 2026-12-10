@@ -130,7 +130,7 @@ def fits(llm: Any, prompt: str, needed_tokens: int, system: Optional[str] = None
         return True
     try:
         available = measure(prompt, system)
-    except TypeError:
+    except Exception:  # noqa: BLE001 - a client that cannot measure is assumed to fit
         return True
     if not isinstance(available, int) or isinstance(available, bool):
         return True

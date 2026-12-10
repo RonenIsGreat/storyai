@@ -170,7 +170,7 @@ class RevisionMixin:
             "should go."
         )
         try:
-            payload = self.llm.complete_json(
+            payload = self.review_llm.complete_json(
                 prompt, max_tokens=700, temperature=cfg.json_temperature
             )
         except (LLMError, ValueError, TypeError):
@@ -270,6 +270,90 @@ class RevisionMixin:
         return True
 
     # ------------------------------------------------------------------
+    # Batched scene review (separate reviewer model)
+    # ------------------------------------------------------------------
+
+    def _batch_review(self, ctx: Any) -> None:
+        """Review, revise and label a fully drafted chapter in two batches.
+
+        With a separate reviewer model the two models cannot share the GPU,
+        so instead of switching for every scene the chapter's scenes are
+        drafted first (stage ``drafted``), then the reviewer cuts padding
+        and critiques every scene (stage ``reviewed``), then the writer
+        revises the scenes that need it and labels emotions (stage
+        ``done``). Each scene's stage is saved in its record, so a resumed
+        run continues at the right scene and batch.
+        """
+        cfg = self.config
+
+        def stage(index: int) -> str:
+            record = ctx.scene_store.get(str(index)) or {}
+            return str((record.get("review") or {}).get("stage") or "done")
+
+        def before(index: int) -> str:
+            return "\n\n".join(
+                self._scene_text(ctx.scene_store[str(i)])
+                for i in range(index) if str(i) in ctx.scene_store
+            )
+
+        # Reviewer batch: cut padding (applied in code), then critique.
+        drafted = [i for i in range(len(ctx.cards)) if stage(i) == "drafted"]
+        if drafted and cfg.review_enabled:
+            self._speaker_llm = self.review_llm  # relabelling after a cut stays on this model
+            try:
+                for index in drafted:
+                    self._say(f"Reviewing scene {index + 1} of {len(ctx.cards)}")
+                    record = ctx.scene_store[str(index)]
+                    review = dict(record.get("review") or {})
+                    card, target = ctx.cards[index], ctx.targets[index]
+                    blocks, prose = record["blocks"], record.get("prose") or self._scene_text(record)
+                    if cfg.cut_pass:
+                        present = self._present_names(ctx, card, before(index))
+                        blocks, prose, cut = self._cut_pass(
+                            prose, blocks, card, target, ctx.cast, ctx.character_names,
+                            ctx.narration_speaker, present,
+                        )
+                        if cut:
+                            review["cuts"] = cut
+                    review["critique"] = self._critique(prose, card) if cfg.llm_critique else []
+                    review["stage"] = "reviewed"
+                    ctx.scene_store[str(index)] = {"blocks": blocks, "prose": prose, "review": review}
+                    write_json(ctx.blocks_path, ctx.scene_store)
+            finally:
+                self._speaker_llm = None
+        elif drafted:
+            for index in drafted:
+                ctx.scene_store[str(index)]["review"]["stage"] = "reviewed"
+            write_json(ctx.blocks_path, ctx.scene_store)
+
+        # Writer batch: revise what the checks and the critique found, label emotions.
+        for index in range(len(ctx.cards)):
+            if stage(index) != "reviewed":
+                continue
+            record = ctx.scene_store[str(index)]
+            review = dict(record.get("review") or {})
+            card, target = ctx.cards[index], ctx.targets[index]
+            present = self._present_names(ctx, card, before(index))
+            checks = self._scene_checks(record["blocks"], card, target, len(set(present)))
+            issues = list(checks) + list(review.get("critique") or [])
+            review["issues"] = issues
+            kept = False
+            if cfg.review_enabled and issues and cfg.max_revisions:
+                ctx.scene_store[str(index)] = dict(record, review=review)
+                kept = self._rewrite_scene(ctx, index, issues, "review")
+            record = ctx.scene_store[str(index)]
+            review = dict(record.get("review") or review)
+            if kept:
+                review["revisions"] = 1
+            else:
+                review["remaining"] = checks
+                self._say(f"Labelling emotions in scene {index + 1}")
+                record = dict(record, blocks=self._label_emotions(record["blocks"]))
+            review["stage"] = "done"
+            ctx.scene_store[str(index)] = dict(record, review=review)
+            write_json(ctx.blocks_path, ctx.scene_store)
+
+    # ------------------------------------------------------------------
     # Chapter level
     # ------------------------------------------------------------------
 
@@ -322,7 +406,7 @@ class RevisionMixin:
             "{\"contradictions\": []} if there are none."
         )
         try:
-            payload = self.llm.complete_json(
+            payload = self.review_llm.complete_json(
                 prompt, max_tokens=900, temperature=self.config.json_temperature
             )
         except (LLMError, ValueError, TypeError) as exc:
@@ -412,7 +496,7 @@ class RevisionMixin:
             "problem."
         )
         try:
-            payload = self.llm.complete_json(
+            payload = self.review_llm.complete_json(
                 prompt, max_tokens=400, temperature=cfg.json_temperature
             )
         except (LLMError, ValueError, TypeError) as exc:
@@ -505,7 +589,7 @@ class RevisionMixin:
                 '{"issues": []} if the book needs none.'
             )
             try:
-                payload = self.llm.complete_json(
+                payload = self.review_llm.complete_json(
                     prompt, max_tokens=1200, temperature=cfg.json_temperature
                 )
                 items = payload.get("issues") if isinstance(payload, dict) else None

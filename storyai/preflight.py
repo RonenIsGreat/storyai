@@ -75,6 +75,9 @@ def preflight(
         model = Path(str(config.llm_model_path))
         if not model.is_file():
             errors.append(f"the GGUF model file was not found: {model} (llm_model_path)")
+        review = str(getattr(config, "review_model_path", "") or "")
+        if review and not Path(review).is_file():
+            errors.append(f"the reviewer GGUF was not found: {review} (review_model_path)")
         if not has_module("llama_cpp"):
             errors.append("llama-cpp-python is not installed (see README.md, Setup)")
 
