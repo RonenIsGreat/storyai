@@ -30,3 +30,14 @@ def no_machine_preflight(monkeypatch):
     from storyai import main
 
     monkeypatch.setattr(main, "run_preflight", lambda *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True)
+def no_real_browser(monkeypatch):
+    """Tests never open the progress dashboard in the user's browser (the
+    test's dashboard server is gone by the time the page loads)."""
+    import webbrowser
+
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: opened.append(url) or True)
+    return opened
