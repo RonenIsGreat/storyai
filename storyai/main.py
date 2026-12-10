@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+from datetime import datetime
 import sys
 import webbrowser
 from pathlib import Path
@@ -46,14 +47,15 @@ from .assemble import assemble_chapter
 from .announce import announcement_segments
 from .config import Config
 from .dashboard import ProgressDashboard
-from .finalize import finalize_book
+from .cover import make_cover
+from .finalize import BookMeta, finalize_book
 from . import memory as scene_memory
 from . import metrics as prose_metrics
 from .threads import ThreadBook
 from .llm import LLMClient
 from .planner import Planner, rebalance_targets
-from .progress import ProgressReporter
-from .state import RunState
+from .progress import ProgressReporter, log_event
+from .state import RunState, write_json
 from .tts import (
     TtsEngine,
     _cache_matches,
@@ -134,6 +136,9 @@ def _trial_message(config: Config, state: RunState, written: int, voiced: bool) 
     ]
     if voiced:
         lines.append(f"  Audio:    {state.step_path('audio', 1, 1, 'mp3').parent}")
+    cover = state.step_path("audio", 1, 0, "cover")
+    if cover.is_file():
+        lines.append(f"  Cover:    {cover}")
     lines += [
         "  Measure:  python -m storyai.metrics "
         f"{chapters_dir} --config <your config>",
@@ -157,6 +162,76 @@ def _report_quality(reporter: Any, writer: Writer, config: Config, book: int, ch
         return
     if isinstance(store, dict):
         add(book, chapter, prose_metrics.chapter_quality(f"{book}.{chapter}", store, config))
+
+
+def _title_record(state: RunState, book: int) -> Dict[str, Any]:
+    path = state.step_path("plan", book, 0, "title")
+    try:
+        record = _read_json(path)
+        return record if isinstance(record, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _remember_series_name(config: Config, state: RunState, book: int, book_title: str) -> None:
+    """Fix the series name once: the arc's choice, else book 1's title."""
+    path = state.step_path("plan", 0, 0, "series")
+    if not config.series_title and not path.is_file() and book == 1:
+        write_json(path, {"title": book_title})
+
+
+def _make_book_cover(
+    config: Config, state: RunState, planner: Planner, book: int, book_title: str
+) -> Optional[Path]:
+    """Make ``book_XX/cover.jpg`` (see :mod:`storyai.cover`); ``None`` if off."""
+    if not config.cover_enabled:
+        return None
+    out = state.step_path("audio", book, 0, "cover")
+    result = make_cover(
+        out,
+        title=book_title,
+        author=config.author,
+        series=planner.series_name(book_title) if config.num_books > 1 else "",
+        book_number=book if config.num_books > 1 else None,
+        cover_art=str(_title_record(state, book).get("cover_art", "")),
+        genre=config.genre.split(",")[0].strip(),
+        style=config.cover_style,
+        model=config.cover_model,
+        steps=config.cover_steps,
+        log=lambda message: log_event(state.root, "cover", message, book),
+    )
+    if result is None:
+        return None
+    log_event(state.root, "cover", f"cover ready ({result['art']}): {result['path']}", book)
+    return Path(result["path"])
+
+
+def _book_meta(
+    config: Config,
+    state: RunState,
+    planner: Planner,
+    book: int,
+    book_title: str,
+    outline: Dict[str, Any],
+    cover: Optional[Path],
+) -> BookMeta:
+    """How the finished book is named and tagged (Audiobookshelf)."""
+    record = _title_record(state, book)
+    series = planner.series_name(book_title) if config.num_books > 1 else ""
+    return BookMeta(
+        title=book_title,
+        author=config.author,
+        series=series,
+        sequence=book if series else None,
+        narrator=config.narrator,
+        chapter_titles=[
+            " ".join(str(c.get("title", "") or "").split()) for c in outline.get("chapters", [])
+        ],
+        description=str(record.get("blurb", "") or ""),
+        genre=config.genre,
+        year=datetime.now().year,
+        cover=cover,
+    )
 
 
 def _track(reporter: Any, method: str, *args: Any, **kwargs: Any) -> None:
@@ -352,6 +427,7 @@ def run_pipeline(
             arc_entry,
             prior_book_summary=prior_book_summary,
         )
+        _remember_series_name(config, state, book, book_title)
         threads = ThreadBook(state)
         threads.add_arc_setups(book, arc_entry)
         threads.save()
@@ -456,6 +532,8 @@ def run_pipeline(
                     )
                 finally:
                     _release_model(engine)
+            reporter.set_step("cover")
+            _make_book_cover(config, state, planner, book, book_title)
             reporter.finish()
             print(_trial_message(config, state, last_chapter, config.trial_audio))
             return
@@ -487,9 +565,13 @@ def run_pipeline(
             )
         finally:
             _release_model(engine)
+        reporter.set_step("cover")
+        reporter.set_detail("Making the cover")
+        cover = _make_book_cover(config, state, planner, book, book_title)
         reporter.set_step("finalize")
         finalize_book(
-            state, book, book_title, final_root=Path("final"), num_chapters=num_chapters
+            state, book, book_title, final_root=Path("final"), num_chapters=num_chapters,
+            meta=_book_meta(config, state, planner, book, book_title, outline, cover),
         )
 
     reporter.finish()

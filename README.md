@@ -124,6 +124,7 @@ output/
     scene_index.json  # every scene so far (long memory across books)
     threads.json      # open threads and set-ups with IDs (promise schedule)
     arc.json          # multi-book arc plan
+    series.json       # the series name
     voices.json       # voice assignments for TTS
     voices/           # neutral clips + <character>/<emotion>.wav bank
     finalized_book_01.json  # per-book finalization receipt
@@ -133,7 +134,7 @@ output/
     book_plan.json    # synopsis + acts (adaptive planning)
     outline_draft.json
     outline.json      # per-book outline (reviewed)
-    title.json        # LLM-generated book title
+    title.json        # LLM-generated book title, cover scene and blurb
     ledger_ch01.json  # continuity ledger after each chapter
     book_review.json  # whole-book review and the rewrites it made
     chapters/
@@ -144,19 +145,50 @@ output/
     scripts/
       chapter_01.script.json
     audio/            # per-chapter MP3s
+    cover.jpg         # the book cover (moved to final/ with the book)
   book_02/ ...
 final/
-  <book-title-slug>/  # one folder per book, named after the LLM-generated title
-    chapter_01.mp3
+  <Author>/             # config `author`, e.g. Ronen Rossin
+    <Series>/           # the series name (planner's choice or `series_title`)
+      Book 1 - <Title>/ # one folder per book (Audiobookshelf layout)
+        01 - <Chapter title>.mp3   # tagged MP3s, cover embedded
+        02 - <Chapter title>.mp3
+        cover.jpg       # the book cover (also embedded in every MP3)
+        desc.txt        # back-cover description (no spoilers)
+        reader.txt      # narrator
+        metadata.opf    # title, author, narrator, series + number, genre
 ```
 
-`final/<book-title-slug>/` holds the final product: the per-chapter MP3s,
-one folder per book. Per-book finalization: when a book's audio is done,
-its chapter MP3s are moved to `final/<book-title-slug>/`, its
-`output/book_XX/` work tree is deleted and its state reset — only
-`output/state.json` and `output/series/` remain (plus the receipt
+`final/` holds the finished audiobooks, laid out the way
+[Audiobookshelf](https://www.audiobookshelf.org/) expects:
+`<Author>/<Series>/Book N - <Title>/`. Copy (or point a library at) the
+`final/` folder and Audiobookshelf picks up the author, series, book
+number, title, narrator, description, genre, cover and chapter order.
+Every chapter MP3 carries ID3 tags: title `Chapter N: <chapter title>`,
+album = book title, artist and album artist = author, composer =
+narrator, track `N/total`, and `series` / `series-part`. A single-book
+run (`num_books: 1`) has no series folder: `<Author>/<Title>/`.
+
+Per-book finalization: when a book's audio is done, its cover is made
+and the book is written to `final/`; its `output/book_XX/` work tree is
+deleted and its state reset — only `output/state.json` and
+`output/series/` remain (plus the receipt
 `output/series/finalized_book_XX.json`). Resume still works: a rerun
 after finalization does not redo the book.
+
+### Covers
+
+Each book gets a square 1600px `cover.jpg` with the series and book
+number, the title and the author. With `cover.style: ai` (default) the
+art is painted by Stable Diffusion XL on your GPU from a scene the
+planner describes for the book (`cover_art` in `title.json`); this needs
+`pip install diffusers accelerate` and downloads the model once (~7 GB).
+If that is not installed or fails, a designed cover (colour gradient,
+light and glow, generated from the title) is used instead, so a book
+always has a cover. `cover.style: text` always uses the designed cover;
+`cover.enabled: false` makes none. A trial run makes the cover too, so
+you can check it early: `output/book_01/cover.jpg`. To redo a cover,
+delete that file before the book is finalized.
 
 ## Resume behaviour
 
@@ -178,6 +210,10 @@ Edit `config.yaml`:
 | `tone`             | Narrative tone                             |
 | `audience`         | Target audience                            |
 | `num_books`        | Books in the series (positive int)         |
+| `author`           | *(optional)* author name for the folders, tags and OPF (default `StoryAI`) |
+| `narrator`         | *(optional)* narrator name (default `StoryAI`) |
+| `series_title`     | *(optional)* series name; left out, the planner names the series (or book 1's title is used) |
+| `cover`            | *(optional)* `enabled` (true), `style` (`ai` or `text`), `model` (SDXL base), `steps` (30): see *Covers* |
 | `book_length`      | Adaptive planning: `target_words` per book, `per_book` overrides, `chapters: {min, max}`, `chapter_words: {min, typical, max}`, `tolerance` (0.10: how far a book may run from its budget; chapter counts must fit it, and a book running over it gets shorter later chapters) |
 | `chapters_per_book`| Fixed layout only (no `book_length`): chapters per book |
 | `words_per_chapter`| Fixed layout only: target words per chapter |
@@ -297,8 +333,8 @@ Subcommands:
   - `--full` — ignore the config's `trial` section and run the whole
     series.
   - `--export {m4b,mp3}` — legacy, no effect (the combined audiobook
-    file was removed; the per-chapter MP3s in `final/<title>/` are the
-    final product).
+    file was removed; the chapter MP3s in `final/<Author>/<Series>/Book N - <Title>/`
+    are the final product).
 - `write` — write one chapter from a beats file.
   - `--beats PATH` — beats YAML file (required).
   - `--book N` — book number (default: 1).
@@ -308,8 +344,8 @@ Subcommands:
   section it voices the trial chapters of book 1.
   - `--chapters N` — voice only the first N chapters of book 1.
   - `--export {m4b,mp3}` — legacy, no effect (the combined audiobook
-    file was removed; the per-chapter MP3s in `final/<title>/` are the
-    final product).
+    file was removed; the chapter MP3s in `final/<Author>/<Series>/Book N - <Title>/`
+    are the final product).
 - `ping` — send a trivial prompt to the LLM and print the reply.
 - `voices` — render each character's clip for every emotion into
   `output/series/voices/preview/<character>.mp3` (optional listening check;

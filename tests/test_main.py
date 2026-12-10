@@ -189,7 +189,7 @@ def install_finalize_stub(monkeypatch, events):
     moved (idempotent reruns).
     """
 
-    def finalize_stub(state, book, book_title, final_root="final", num_chapters=None):
+    def finalize_stub(state, book, book_title, final_root="final", num_chapters=None, meta=None):
         events.append(("finalize", book))
         audio_dir = state.step_path("audio", book, 1, "mp3").parent
         mp3s = []

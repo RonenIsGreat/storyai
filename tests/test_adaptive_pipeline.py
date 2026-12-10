@@ -629,7 +629,7 @@ def test_adaptive_run_end_to_end(tmp_path, monkeypatch):
     def fake_assemble(raw, mp3, run=None):
         Path(mp3).write_bytes(b"MP3")
 
-    def fake_finalize(state, book, title, final_root="final", num_chapters=None):
+    def fake_finalize(state, book, title, final_root="final", num_chapters=None, meta=None):
         finalized.append((book, num_chapters))
 
     monkeypatch.setattr(main, "assemble_chapter", fake_assemble)

@@ -21,3 +21,6 @@ llama-cpp-python>=0.3.25
 PyYAML>=6.0
 rich>=13.0
 qwen-tts>=0.1.1
+# Book covers (designed covers and lettering). Painted covers
+# (cover.style: ai) also need: pip install diffusers accelerate
+Pillow>=10.1

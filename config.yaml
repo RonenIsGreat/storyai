@@ -7,13 +7,33 @@
 # or the fixed layout `chapters_per_book` + `words_per_chapter`.
 # Optional: `avoid_patterns`, `tense`, `dialogue_share`,
 # `voice_sample`, `interiority`, `sampling`, `planning`, `review`, `tts`,
-# `trial` (see README.md).
+# `trial`, `author`, `narrator`, `series_title`, `cover` (see README.md).
 #
-# Per-book finalization: after each book is voiced, its chapter MP3s
-# are moved to `final/<book-title>/` and the book's work tree under
-# `output/` is deleted with its state reset (a series-level receipt is
-# written to `output/series/finalized_book_XX.json`). The book title is
-# LLM-generated, so there is no config field for it.
+# Per-book finalization: after each book is voiced and its cover made, it
+# goes to an Audiobookshelf-ready folder,
+#   final/<author>/<series>/Book N - <title>/01 - <chapter title>.mp3 ...
+# with tagged MP3s (author, narrator, series, book number, chapter titles),
+# cover.jpg, desc.txt and metadata.opf. Copy `final/` into your
+# Audiobookshelf library folder. The book's work tree under `output/` is
+# then deleted. Book and series titles are LLM-generated.
+
+# Shown as the author in Audiobookshelf and in the MP3 tags.
+author: Ronen Rossin
+# Shown as the narrator (the voice is AI-generated).
+narrator: StoryAI
+# Leave unset to let the planner name the series.
+# series_title: Glitch World
+
+# A cover picture for each book (square 1600px JPEG with title, series
+# and author). style: ai paints the art with Stable Diffusion XL on the
+# GPU (needs `pip install diffusers accelerate`; the model downloads
+# once, ~7 GB) and falls back to a designed cover if it can't; text
+# always uses the designed cover.
+cover:
+  enabled: true
+  style: ai
+  model: stabilityai/stable-diffusion-xl-base-1.0
+  steps: 30
 
 premise: >-
   Ordinary office worker Daniel Hayes wakes on a cold stone floor to find

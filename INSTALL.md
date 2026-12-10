@@ -12,7 +12,9 @@ full series.
 | **ffmpeg** (on `PATH`)         | Per-chapter MP3 encode (loudness normalization) | Used via subprocess only — no `ffmpeg-python` package. Check with `ffmpeg -version`.                                                                                                                                     |
 | **A GGUF model**               | The actual writer        | Set `llm_model_path`; this setup uses `C:/AI/Models/gemma-4-12B-it-Q6_K.gguf`. |
 
-PyYAML, rich, llama-cpp-python, and Qwen3-TTS are installed by pip.
+PyYAML, rich, Pillow, llama-cpp-python, and Qwen3-TTS are installed by pip.
+Painted covers also need `diffusers` and `accelerate` (optional; without
+them every book gets a designed cover).
 
 ## 1. Create the venv and install
 
@@ -24,6 +26,8 @@ py -3.11 -m venv .venv        # Windows (Linux/macOS: python3.11 -m venv .venv)
 pip install -r requirements.txt
 # NVIDIA GPU: install CUDA-enabled PyTorch (required for Qwen3-TTS on GPU)
 python -m pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128
+# Optional: painted book covers (cover.style: ai) with Stable Diffusion XL
+pip install diffusers accelerate
 ```
 
 The requirements file selects the llama.cpp CUDA 12.5 wheel for the local
@@ -187,19 +191,23 @@ output/
     chapters/chapter_01.md
     scripts/chapter_01.script.json   # speaker-tagged TTS script
     audio/              # per-chapter MP3s
+    cover.jpg           # the book cover
   book_02/ ...
 final/
-  <book-title-slug>/    # one folder per book, named after the LLM-generated title
-    chapter_01.mp3
+  <Author>/             # config `author`, e.g. Ronen Rossin
+    <Series>/           # the series name (planner's choice or `series_title`)
+      Book 1 - <Title>/ # one folder per book (Audiobookshelf layout)
+        01 - <Chapter title>.mp3   # tagged MP3s, cover embedded
+        02 - <Chapter title>.mp3
+        cover.jpg       # the book cover (also embedded in every MP3)
+        desc.txt        # back-cover description (no spoilers)
+        reader.txt      # narrator
+        metadata.opf    # title, author, narrator, series + number, genre
 ```
 
-`final/<book-title-slug>/` holds the final product: the per-chapter
-MP3s, one folder per book. Per-book finalization: when a book's audio
-is done, its chapter MP3s are moved to `final/<book-title-slug>/`, its
-`output/book_XX/` work tree is deleted and its state reset — only
-`output/state.json` and `output/series/` remain (plus the receipt
-`output/series/finalized_book_XX.json`). Resume still works: a rerun
-after finalization does not redo the book.
+`final/` is ready for Audiobookshelf: copy it into (or add it as) a
+library folder. See README.md, *Output layout* and *Covers*, for the
+tags and the cover options.
 
 ## Troubleshooting
 

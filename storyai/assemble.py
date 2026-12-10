@@ -29,6 +29,7 @@ __all__ = [
     "LOUDNORM_FILTER",
     "run_cmd",
     "assemble_chapter",
+    "tag_mp3",
 ]
 
 #: EBU R128 loudness normalization for spoken audio: -16 LUFS integrated
@@ -68,6 +69,41 @@ def _run(run: Cmd, args: List[str]) -> subprocess.CompletedProcess:
         return run(args)
     except subprocess.CalledProcessError as exc:
         raise _fail(args, exc) from exc
+
+
+def tag_mp3(
+    src: Path,
+    dst: Path,
+    tags: dict,
+    cover: Optional[Path] = None,
+    run: Optional[Cmd] = None,
+) -> Path:
+    """Copy *src* to *dst* with ID3v2.3 *tags* and an embedded *cover* (no re-encode).
+
+    Custom keys (``series``, ``series-part``, ``description``) become TXXX
+    frames, which Audiobookshelf reads; the cover is stored as the front
+    cover picture.
+    """
+    src, dst = Path(src), Path(dst)
+    if run is None:
+        run = run_cmd
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    args = ["ffmpeg", "-y", "-i", str(src)]
+    if cover is not None and Path(cover).is_file():
+        args += [
+            "-i", str(cover), "-map", "0:a", "-map", "1:v", "-c", "copy",
+            "-disposition:v:0", "attached_pic",
+            "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)",
+        ]
+    else:
+        args += ["-map", "0:a", "-c", "copy"]
+    args += ["-map_metadata", "-1", "-id3v2_version", "3"]
+    for key, value in tags.items():
+        if value not in (None, ""):
+            args += ["-metadata", f"{key}={value}"]
+    args.append(str(dst))
+    _run(run, args)
+    return dst
 
 
 def assemble_chapter(

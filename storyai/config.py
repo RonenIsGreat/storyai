@@ -42,6 +42,9 @@ Optional sections (nested in YAML, stored flat on the dataclass):
   ``emotions``, ``narration_emotions``, ``candidates_per_emotion``,
   ``identity_threshold``, ``low_intensity``, ``emotion_pauses``,
   ``whisper_gain_db``, ``shout_gain_db``).
+- ``author``, ``narrator``, ``series_title`` (generated when absent) and
+  ``cover`` (``enabled``, ``style`` ai | text, ``model``, ``steps``): how
+  finished audiobooks are named, tagged and covered.
 - ``trial``: ``chapters`` (0 = off) and ``audio``: write (and voice) only
   book 1's first chapters, then stop; a later run continues from there.
 """
@@ -114,6 +117,13 @@ DEFAULT_TTS: Dict[str, Any] = {
     "whisper_gain_db": -4.0,
     "shout_gain_db": 3.0,
 }
+#: Defaults for the optional ``cover`` section.
+DEFAULT_COVER: Dict[str, Any] = {
+    "enabled": True,
+    "style": "ai",  # ai: illustrated (diffusers, if installed) | text: typographic only
+    "model": "stabilityai/stable-diffusion-xl-base-1.0",
+    "steps": 30,
+}
 #: Defaults for the optional ``trial`` section (0 chapters = no trial).
 DEFAULT_TRIAL: Dict[str, Any] = {"chapters": 0, "audio": True}
 #: Allowed ``interiority`` levels (empty = scene cards decide alone).
@@ -182,6 +192,14 @@ class Config:
     interiority: str = ""
     # avoid_patterns: (name, regex, max per 1,000 words), checked in review
     avoid_patterns: Tuple[Tuple[str, str, float], ...] = ()
+    # finished audiobooks (Audiobookshelf layout and tags)
+    author: str = "StoryAI"
+    narrator: str = "StoryAI"
+    series_title: str = ""
+    cover_enabled: bool = DEFAULT_COVER["enabled"]
+    cover_style: str = DEFAULT_COVER["style"]
+    cover_model: str = DEFAULT_COVER["model"]
+    cover_steps: int = DEFAULT_COVER["steps"]
     # trial run: only the first N chapters of book 1 (0 = off)
     trial_chapters: int = 0
     trial_audio: bool = True
@@ -370,6 +388,20 @@ class Config:
 
         avoid_patterns = _parse_avoid_patterns(raw.get("avoid_patterns"))
 
+        names = {}
+        for key, default in (("author", "StoryAI"), ("narrator", "StoryAI"), ("series_title", "")):
+            value = raw.get(key, default)
+            if value is None:
+                value = default
+            if not isinstance(value, str):
+                raise ConfigError(f"config key {key!r} must be text")
+            names[key] = " ".join(value.split()) or default
+        cover = _section(raw, "cover", DEFAULT_COVER)
+        if cover["style"] not in ("ai", "text"):
+            raise ConfigError("cover.style must be 'ai' or 'text'")
+        if not isinstance(cover["model"], str) or not cover["model"].strip():
+            raise ConfigError("cover.model must be a Hugging Face model id")
+
         trial = _section(raw, "trial", DEFAULT_TRIAL)
         trial_chapters = _int(trial, "chapters", "trial.chapters", 0, 99)
         trial_audio = _flag(trial, "trial.audio", "audio")
@@ -432,6 +464,13 @@ class Config:
             avoid_patterns=avoid_patterns,
             trial_chapters=trial_chapters,
             trial_audio=trial_audio,
+            author=names["author"],
+            narrator=names["narrator"],
+            series_title=names["series_title"],
+            cover_enabled=_flag(cover, "cover.enabled", "enabled"),
+            cover_style=cover["style"],
+            cover_model=cover["model"].strip(),
+            cover_steps=_int(cover, "steps", "cover.steps", 1, 150),
             outline_review=outline_review,
             review_enabled=_flag(review, "review.enabled", "enabled"),
             max_revisions=_int(review, "max_revisions", "review.max_revisions", 0, 5),
@@ -504,6 +543,14 @@ class Config:
         } or None
         if data["avoid_patterns"] is None:
             data.pop("avoid_patterns")
+        data["cover"] = {
+            "enabled": data.pop("cover_enabled"),
+            "style": data.pop("cover_style"),
+            "model": data.pop("cover_model"),
+            "steps": data.pop("cover_steps"),
+        }
+        if not data["series_title"]:
+            data.pop("series_title")
         trial = {"chapters": data.pop("trial_chapters"), "audio": data.pop("trial_audio")}
         if self.trial_active:
             data["trial"] = trial

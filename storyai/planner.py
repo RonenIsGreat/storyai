@@ -563,7 +563,8 @@ Series bible (stay consistent with it):
 {json.dumps(bible, indent=2, ensure_ascii=False)}
 
 Respond with a JSON object:
-{{"books": [one entry per book, exactly {num_books} entries]}}
+{{"series_title": "...", "books": [one entry per book, exactly {num_books} entries]}}
+"series_title": a short, memorable name for the whole series (at most about 5 words, no quotation marks, no numbering).
 Each entry is a JSON object with:
 - "book": the book number as a string (e.g. "1")
 - "goal": one paragraph - what the protagonist must achieve in this book
@@ -582,8 +583,26 @@ The books must build on each other: each book's change sets up the next book's g
             **self._plan_sampling(),
         )
         books = payload["books"]
+        name = payload.get("series_title")
+        if isinstance(name, str) and name.strip():
+            write_json(self.state.step_path("plan", 0, 0, "series"), {"title": _clean_title(name)})
         self._finish_step("plan", 0, 0, "arc", books)
         return books
+
+    def series_name(self, first_book_title: str = "") -> str:
+        """The series' name: the config's ``series_title``, else the one the
+        arc step chose, else the first book's title."""
+        if self.config.series_title:
+            return self.config.series_title
+        path = self.state.step_path("plan", 0, 0, "series")
+        if path.is_file():
+            try:
+                title = json.loads(path.read_text(encoding="utf-8")).get("title")
+                if isinstance(title, str) and title.strip():
+                    return title.strip()
+            except (OSError, json.JSONDecodeError):
+                pass
+        return first_book_title or "Series"
 
     # ------------------------------------------------------------------
     # Step 3: per-book outline
@@ -699,12 +718,14 @@ Change: {arc_entry.get('change', '')}
         prompt += """
 
 Respond with a JSON object:
-{"title": "the book's spoken title"}
+{"title": "the book's spoken title", "cover_art": "...", "blurb": "..."}
 The title must be:
 - a short, natural-sounding title (at most about 8 words)
 - plain text with no quotation marks around it
 - free of numbering or labels (never "Book 2" or "Part Two")
-It will be spoken aloud by the narrator, so it must sound good out loud."""
+It will be spoken aloud by the narrator, so it must sound good out loud.
+"cover_art": 2-3 sentences describing a striking cover illustration for this book: one clear central subject from the story (the protagonist in a key moment, an object or a place), the setting, the mood, the lighting and a colour palette. Describe only what is seen; no text, letters, logos or real people.
+"blurb": a 2-4 sentence back-cover description that hooks a listener, in the series' tone, without revealing how the book ends."""
 
         payload = self.llm.complete_json(
             prompt,
@@ -713,7 +734,14 @@ It will be spoken aloud by the narrator, so it must sound good out loud."""
             **self._plan_sampling(),
         )
         title = payload["title"]
-        self._finish_step("plan", book_num, 0, "title", {"title": title})
+        record = {"title": title}
+        art = payload.get("cover_art")
+        if isinstance(art, str) and art.strip():
+            record["cover_art"] = " ".join(art.split())[:1200]
+        blurb = payload.get("blurb")
+        if isinstance(blurb, str) and blurb.strip():
+            record["blurb"] = " ".join(blurb.split())[:2000]
+        self._finish_step("plan", book_num, 0, "title", record)
         return title
 
     # ------------------------------------------------------------------
@@ -1007,6 +1035,11 @@ def _clean_sample(text: Any) -> str:
     if lines and (lines[0].startswith("#") or lines[0].rstrip(":").lower().endswith("sample")):
         text = "\n".join(lines[1:]).strip()
     return text
+
+
+def _clean_title(text: str) -> str:
+    """A title without surrounding quotes or extra spaces."""
+    return " ".join(str(text).split()).strip("\"'“” ")[:80]
 
 
 def _setup_text(setup: Any, with_payoff: bool = False) -> str:

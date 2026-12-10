@@ -55,6 +55,7 @@ _STEP_TEMPLATES: Dict[Tuple[str, str], str] = {
     ("plan", "bible"): "series/bible.json",
     ("plan", "arc"): "series/arc.json",
     ("plan", "voice_sample"): "series/voice_sample.md",
+    ("plan", "series"): "series/series.json",
     ("audio", "voices"): "series/voices.json",
     ("plan", "book_plan"): "book_{book:02d}/book_plan.json",
     ("plan", "outline_draft"): "book_{book:02d}/outline_draft.json",
@@ -70,6 +71,7 @@ _STEP_TEMPLATES: Dict[Tuple[str, str], str] = {
     ("write", "ledger"): "book_{book:02d}/ledger.json",
     ("write", "ledger_ch"): "book_{book:02d}/ledger_ch{chapter:02d}.json",
     ("audio", "finalized"): "series/finalized_book_{book:02d}.json",
+    ("audio", "cover"): "book_{book:02d}/cover.jpg",
     # Copies kept by finalize, so the next book still sees them after the
     # book's work tree is deleted.
     ("series", "book_summary"): "series/book_{book:02d}_summary.md",

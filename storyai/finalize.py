@@ -23,7 +23,12 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .assemble import AssemblyError
+from dataclasses import dataclass, field
+from typing import Callable, List, Optional
+from xml.sax.saxutils import escape
+
+from .assemble import AssemblyError, tag_mp3
+from .progress import log_event
 from .state import RunState, write_json
 
 #: Fallback slug when the title sanitizes to nothing.
@@ -43,14 +48,162 @@ def sanitize_title(title: str) -> str:
     return slug or _FALLBACK_SLUG
 
 
+@dataclass
+class BookMeta:
+    """What a finished audiobook is called and tagged with (Audiobookshelf)."""
+
+    title: str
+    author: str
+    series: str = ""
+    sequence: Optional[int] = None
+    narrator: str = ""
+    chapter_titles: List[str] = field(default_factory=list)
+    description: str = ""
+    genre: str = ""
+    year: Optional[int] = None
+    language: str = "English"
+    cover: Optional[Path] = None
+
+
+#: Characters Windows (and most players) do not allow in file names.
+_UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def safe_name(text: str, fallback: str = "Untitled", limit: int = 80) -> str:
+    """A readable file or folder name: unsafe characters removed, no
+    trailing dots or spaces, at most *limit* characters."""
+    name = " ".join(_UNSAFE.sub(" ", str(text or "")).split())[:limit].rstrip(" .")
+    return name or fallback
+
+
+def library_dir(final_root: Path | str, meta: BookMeta) -> Path:
+    """``<root>/<Author>/<Series>/Book N - <Title>`` (Audiobookshelf layout)."""
+    book = safe_name(meta.title, "Book")
+    if meta.sequence is not None:
+        book = f"Book {meta.sequence} - {book}"
+    parts = [safe_name(meta.author, "Unknown Author")]
+    if meta.series:
+        parts.append(safe_name(meta.series, "Series"))
+    return Path(final_root).joinpath(*parts, book)
+
+
+def chapter_file_name(number: int, total: int, title: str) -> str:
+    """``01 - Chapter title.mp3`` (zero-padded so files sort in order)."""
+    width = max(2, len(str(total)))
+    label = safe_name(title, f"Chapter {number}") if title else f"Chapter {number}"
+    return f"{number:0{width}d} - {label}.mp3"
+
+
+def chapter_tags(meta: BookMeta, number: int, total: int) -> dict:
+    """ID3 tags for chapter *number*: the book (album), author, narrator,
+    series and position, track number and the chapter's own title."""
+    title = meta.chapter_titles[number - 1] if number <= len(meta.chapter_titles) else ""
+    tags = {
+        "title": f"Chapter {number}: {title}" if title else f"Chapter {number}",
+        "album": meta.title,
+        "artist": meta.author,
+        "album_artist": meta.author,
+        "composer": meta.narrator,
+        "track": f"{number}/{total}",
+        "genre": meta.genre,
+        "date": str(meta.year) if meta.year else "",
+        "language": meta.language,
+        "description": meta.description,
+    }
+    if meta.series:
+        tags["series"] = meta.series
+        if meta.sequence is not None:
+            tags["series-part"] = str(meta.sequence)
+    return tags
+
+
+def opf_document(meta: BookMeta) -> str:
+    """A small OPF (Calibre style) with title, author, narrator, series and
+    position, description, genre, language and year."""
+    lines = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">',
+        '  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">',
+        f"    <dc:title>{escape(meta.title)}</dc:title>",
+        f'    <dc:creator opf:role="aut">{escape(meta.author)}</dc:creator>',
+    ]
+    if meta.narrator:
+        lines.append(f'    <dc:contributor opf:role="nrt">{escape(meta.narrator)}</dc:contributor>')
+    if meta.description:
+        lines.append(f"    <dc:description>{escape(meta.description)}</dc:description>")
+    for genre in [g.strip() for g in meta.genre.split(",") if g.strip()]:
+        lines.append(f"    <dc:subject>{escape(genre)}</dc:subject>")
+    if meta.language:
+        lines.append(f"    <dc:language>{escape(meta.language)}</dc:language>")
+    if meta.year:
+        lines.append(f"    <dc:date>{meta.year}</dc:date>")
+    if meta.series:
+        lines.append(f'    <meta name="calibre:series" content="{escape(meta.series, {chr(34): "&quot;"})}"/>')
+        if meta.sequence is not None:
+            lines.append(f'    <meta name="calibre:series_index" content="{meta.sequence}"/>')
+    lines += ["  </metadata>", "</package>", ""]
+    return "\n".join(lines)
+
+
+def _write_library_book(
+    state: RunState,
+    book: int,
+    audio_dir: Path,
+    num_chapters: int,
+    final_root: Path | str,
+    meta: BookMeta,
+    tagger: Optional[Callable[..., Path]],
+) -> Path:
+    """Write the book as ``<Author>/<Series>/Book N - <Title>/``.
+
+    Each chapter becomes ``NN - <chapter title>.mp3`` tagged with
+    :func:`chapter_tags` and the cover embedded; the folder also gets
+    ``cover.jpg``, ``desc.txt``, ``reader.txt`` and ``metadata.opf``. If
+    tagging a file fails (no ffmpeg, say), it is copied untagged and the
+    problem is logged, so the book is never lost.
+    """
+    final_dir = library_dir(final_root, meta)
+    suffix = 2
+    base = final_dir
+    while final_dir.exists():
+        final_dir = base.parent / f"{base.name} ({suffix})"
+        suffix += 1
+    final_dir.mkdir(parents=True)
+    cover = Path(meta.cover) if meta.cover and Path(meta.cover).is_file() else None
+    tag = tagger or (lambda src, dst, tags, art: tag_mp3(src, dst, tags, art))
+    for number in range(1, num_chapters + 1):
+        source = audio_dir / f"chapter_{number:02d}.mp3"
+        title = meta.chapter_titles[number - 1] if number <= len(meta.chapter_titles) else ""
+        target = final_dir / chapter_file_name(number, num_chapters, title)
+        try:
+            tag(source, target, chapter_tags(meta, number, num_chapters), cover)
+        except (AssemblyError, OSError) as exc:
+            log_event(state.root, "finalize", f"could not tag {source.name}, copied it untagged: {exc}"[:300], book)
+            shutil.copyfile(source, target)
+    if cover is not None:
+        shutil.copyfile(cover, final_dir / "cover.jpg")
+    if meta.description:
+        (final_dir / "desc.txt").write_text(meta.description + "\n", encoding="utf-8")
+    if meta.narrator:
+        (final_dir / "reader.txt").write_text(meta.narrator + "\n", encoding="utf-8")
+    (final_dir / "metadata.opf").write_text(opf_document(meta), encoding="utf-8")
+    return final_dir
+
+
 def finalize_book(
     state: RunState,
     book: int,
     book_title: str,
     final_root: Path | str = "final",
     num_chapters: int | None = None,
+    meta: Optional[BookMeta] = None,
+    tagger: Optional[Callable[..., Path]] = None,
 ) -> Path:
-    """Finalize *book*: move its chapter MP3s to ``final/<slug>/`` and reset it.
+    """Finalize *book*: move its chapter MP3s out of the work tree and reset it.
+
+    With *meta* the book goes into an Audiobookshelf library layout (see
+    :func:`_write_library_book`); without it, into ``final/<slug>/`` as
+    plain ``chapter_NN.mp3`` files.
 
     Steps, in order:
 
@@ -92,16 +245,18 @@ def finalize_book(
             f"missing chapter MP3(s) for book {book:02d}: {', '.join(missing)}"
         )
 
-    slug = sanitize_title(book_title)
-    final_dir = Path(final_root) / slug
-    suffix = 2
-    while final_dir.exists():
-        final_dir = final_dir.parent / f"{slug}-{suffix}"
-        suffix += 1
-    final_dir.mkdir(parents=True)
-
-    for i in range(1, num_chapters + 1):
-        shutil.move(str(audio_dir / f"chapter_{i:02d}.mp3"), str(final_dir / f"chapter_{i:02d}.mp3"))
+    if meta is None:
+        slug = sanitize_title(book_title)
+        final_dir = Path(final_root) / slug
+        suffix = 2
+        while final_dir.exists():
+            final_dir = final_dir.parent / f"{slug}-{suffix}"
+            suffix += 1
+        final_dir.mkdir(parents=True)
+        for i in range(1, num_chapters + 1):
+            shutil.move(str(audio_dir / f"chapter_{i:02d}.mp3"), str(final_dir / f"chapter_{i:02d}.mp3"))
+    else:
+        final_dir = _write_library_book(state, book, audio_dir, num_chapters, final_root, meta, tagger)
 
     # The next book is planned from this book's summary and final ledger:
     # keep copies under series/ before the work tree goes.
