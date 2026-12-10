@@ -25,7 +25,7 @@ narrator: StoryAI
 
 # A cover picture for each book (square 1600px JPEG with title, series
 # and author). style: ai paints the art with Stable Diffusion XL on the
-# GPU (needs `pip install diffusers accelerate`; the model downloads
+# GPU (needs `pip install "diffusers<0.40" accelerate`; the model downloads
 # once, ~7 GB) and falls back to a designed cover if it can't; text
 # always uses the designed cover.
 cover:
@@ -36,32 +36,46 @@ cover:
 
 premise: >-
   Ordinary office worker Daniel Hayes wakes on a cold stone floor to find
-  Earth turned into a massive multiplayer survival game, staged by unseen
-  administrators as entertainment for an audience. Everyone gets a class, a
-  status window and a trial to survive. Daniel gets what looks like the
-  worst class in the game: weak, mocked by everyone and nearly useless in a
-  fight. Book by book he discovers its true potential; by the last book it
-  lets him do what no player is supposed to, and what it really is ties
-  into why humanity was chosen.
-  The trials are bizarre and dangerous. Rewards are genuinely useful but
-  often come with a ridiculous or humiliating catch, like a potent magic
-  ring that only works when attached to Daniel's penis; every reward's
-  catch is different. Recurring characters push Daniel around: a rival who
-  got a great class and won't stop gloating, a reluctant ally, and a
-  cheerful host who speaks for the admins.
-  Across three books Daniel uncovers who made Earth part of the game, how,
-  and why. Each book reveals real clues and keeps some answers back,
-  building to a surprising but earned ending where his choices have
-  lasting consequences.
+  Earth turned into a massive multiplayer survival game, broadcast live as
+  entertainment for an audience that is not human. Everyone left alive gets
+  a class, a status window and a trial with a countdown: when the timer
+  hits zero, the zone and everyone still in it are wiped. Daniel gets what
+  looks like the worst class in the game, Janitor: weak, mocked by everyone
+  and nearly useless in a fight. But a janitor has keys to places nobody
+  else can open, and cleans up things nobody else can touch, and Daniel is
+  smart, stubborn and spiteful enough to turn every dumb ability into a
+  weapon. Book by book he discovers the class's true potential; by the last
+  book it lets him do what no player is supposed to, and what it really is
+  ties into why humanity was chosen.
+  The game runs on views. Players see their viewer counts; entertaining
+  players get sponsors, whose gifts always come with strings, and boring
+  ones get "complications". Rewards are genuinely useful but come with a
+  ridiculous or humiliating catch, like a potent magic ring that only works
+  when attached to Daniel's penis; every reward's catch is different.
+  The game speaks through The System: a dry, contemptuous voice that runs
+  every window, follows its own rules to the letter, and states awful facts
+  as cheerful fine print. Its rules have loopholes, and Daniel learns to
+  exploit them. Recurring characters push Daniel around: a rival who got a
+  great class and won't stop gloating, a reluctant ally, and a cheerful
+  host who presents the show for the admins.
+  Under the jokes Daniel is grieving a world that ended overnight, and the
+  people he ends up protecting become the family he didn't know he needed.
+  Across three books he uncovers who made Earth part of the game, how, and
+  why. Each book reveals real clues and keeps some answers back, building
+  to a surprising but earned ending where his choices have lasting
+  consequences.
 genre: LitRPG, GameLit, fantasy, action adventure
 tone: >-
-  Fast, suspenseful, bizarre and very irreverent. Crude, dark adult humor:
-  satire, gallows humor, petty insults, comic reversals, and sexual jokes
-  that stay comedic, not graphic. Aim the meanest jokes at the game, the
-  admins, other players' egos and Daniel himself. Jokes come from Daniel's
-  voice, clashes between characters and the game's ridiculous logic, and
-  are original to this series. Under the jokes the danger is real: people
-  die and choices cost something.
+  Fast, brutal, bizarre and very irreverent: an apocalypse played as a game
+  show. Crude, dark adult humor: satire, gallows humor, petty insults,
+  comic reversals, swearing, and sexual jokes that stay comedic, not
+  graphic. Comedy comes from absurd specifics (a monster with a name tag, a
+  legendary item that is a single latex glove) and from the game treating
+  horror as content. Aim the meanest jokes at the game, the showrunners,
+  the audience, other players' egos and Daniel himself. Jokes are original
+  to this series. The danger is real: people die, choices cost something,
+  and grief lands for a beat before the next joke. Daniel's anger at the
+  people running the show grows into open defiance.
 audience: adult readers of LitRPG and progression fantasy who enjoy irreverent,
   edgy humor, bizarre situations, and clear, accessible prose
 num_books: 3
@@ -83,19 +97,23 @@ book_length:
   chapter_words: {min: 1200, typical: 3000, max: 5000}
   tolerance: 0.10   # allowed drift from the budget; running over it shortens later chapters
 pov: >-
-  Strict first person in Daniel Hayes's voice, like he's telling a friend
-  what happened. Plain, simple English: short common words, most sentences
-  under 15 words, contractions, nothing fancy or poetic. His attitude shows
-  in his word choice, his jokes and what he says out loud. Thoughts are
-  short, usually one line, and lead to an action or a spoken line within
-  two sentences. Don't explain a feeling after showing it, and don't repeat
-  one. Reflect only in quiet moments after something big, one short
-  paragraph at most, ending with a decision. Description: one short detail,
-  then back to what happens. Other characters push scenes with their own
-  goals and arguments. Thoughts are plain narration (no "I thought", no
-  italics); quotation marks only for words spoken aloud. No "I felt", "I
-  saw" or "I realized": just state the thing. Never report what others
-  think or what Daniel can't perceive.
+  Strict first person in Daniel Hayes's voice: a sarcastic, foul-mouthed,
+  pissed-off survivor telling a friend what happened over a beer. Plain,
+  clear English with contractions. Vary sentence length: mostly short and
+  punchy, with a longer sentence when a joke needs its setup or a moment
+  needs to land; never a run of tiny "I did X. It was Y." sentences. His
+  attitude shows in his word choice, his jokes and what he says out loud.
+  A joke has a setup and a punchline and is never explained. Thoughts are
+  short and lead to an action or a spoken line within two sentences. Don't
+  explain a feeling after showing it, and don't repeat one. Reflect only in
+  quiet moments after something big, one short paragraph at most, ending
+  with a decision. Description: one or two sharp, specific details, then
+  back to what happens. Other characters push scenes with their own goals
+  and arguments. Game windows are shown word for word, and Daniel reacts to
+  them. Thoughts are plain narration (no "I thought", no italics);
+  quotation marks only for words spoken aloud. No "I felt", "I saw" or "I
+  realized": just state the thing. Never report what others think or what
+  Daniel can't perceive.
 tense: past tense
 # How much inner thought scene plans allow: light | medium | heavy.
 # light: almost all scenes low, sequels medium, never a long reflection.
@@ -106,6 +124,41 @@ interiority: light
 # POV, tone and the narrator's bible card, checked like a scene, and saved
 # to output/series/voice_sample.md. Set your own text here to override it,
 # or `off` to use none.
+voice_sample: >-
+  The rat was the size of a Labrador, and it was wearing a name tag. That
+  was the part I couldn't get past. Somebody upstairs had looked at a giant
+  sewer rat and thought: you know what this needs? Branding.
+
+  > [Feral Office Rat, Level 2. Name: Mr. Whiskers. Employee of the Month, twice. Hostile.]
+
+  "Don't let it bite you," said the kid behind me. He was maybe sixteen,
+  holding a fire extinguisher with both arms, the way you'd hold a baby you
+  didn't want.
+
+  "Wasn't planning on it," I said.
+
+  Mr. Whiskers lunged. I hit him with the mop bucket. It was a full mop
+  bucket, and that matters. He went down and stayed down, and I stood there
+  breathing hard and dripping gray water on my shoes.
+
+  > [Achievement unlocked: Workplace Violence! You killed a coworker. Sure, he was a rat, but so was Gary from Accounting, and nobody gave you a medal for putting up with him. Reward: Bronze Box. Your viewers found this mildly amusing. Mildly.]
+
+  "You've got viewers?" the kid asked.
+
+  "Apparently."
+
+  "How many?"
+
+  I checked. "Eleven."
+
+  He looked at the dead rat, then at me. "That's kind of sad, man."
+
+  It was. I opened the bronze box anyway. Inside was one latex glove and a
+  note that said GOOD LUCK! with a smiley face. The smiley face was the
+  worst part.
+
+  I put the glove on. You take what the game gives you, and then you make
+  it sorry.
 # Target share of words spoken out loud (book average, 0-1). Used in the
 # scene prompt and by `python -m storyai.metrics`.
 dialogue_share: 0.35
@@ -150,12 +203,16 @@ review:
 # 1000 words. The names filter_words and similes replace the built-in checks.
 avoid_patterns:
   i_wanted: {pattern: '\bI wanted\b', max_per_1k: 1.0}
+  # Small-model tics seen in the first trial chapters.
+  heart_hammered: {pattern: '\b(heart|pulse)\b[^.!?]{0,20}\b(hammer|pound|thunder|rac)', max_per_1k: 0.3}
+  it_wasnt_it_was: {pattern: '\bit wasn[''’]t\b[^.!?]{0,80}[.!?]\s+it was\b', max_per_1k: 0.3}
+  couldnt_help: {pattern: '\bcouldn[''’]t help but\b', max_per_1k: 0.3}
 # Every line gets an emotion and intensity; each character gets a reference
 # clip per emotion that is checked to still sound like them.
 tts:
   label_emotions: true
   emotions: [neutral, amused, excited, angry, annoyed, scared, sad, sarcastic, tense, whisper, shout]
-  narration_emotions: [neutral, tense, amused]
+  narration_emotions: [neutral, tense, amused, sarcastic]
   candidates_per_emotion: 4
   identity_threshold: 0.70
   low_intensity: emotion    # emotion | neutral
