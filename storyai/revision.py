@@ -210,6 +210,7 @@ class RevisionMixin:
         record = ctx.scene_store.get(str(index))
         if record is None or not problems:
             return False
+        self._say(f"Rewriting scene {index + 1} ({reason})")
         card = ctx.cards[index]
         target = ctx.targets[index]
         before = "\n\n".join(
@@ -290,6 +291,7 @@ class RevisionMixin:
             write_json(path, post)
 
         if cfg.continuity_audit and ctx.ledger and "audit" not in post:
+            self._say("Checking the chapter's continuity")
             post["audit"] = self._continuity_audit(ctx)
             save()
         if cfg.chapter_min_score and not post.get("quality", {}).get("done"):
@@ -366,6 +368,7 @@ class RevisionMixin:
         cfg = self.config
         quality = post.setdefault("quality", {"rounds": []})
         while True:
+            self._say("Scoring the chapter")
             verdict = self._score_chapter(ctx)
             quality["rounds"].append(verdict or {"error": "no usable score"})
             save()
@@ -525,6 +528,8 @@ class RevisionMixin:
             record = {"issues": issues[: cfg.book_revision_max_fixes], "done": []}
             write_json(path, record)
 
+        if "issues" in record and not record.get("done"):
+            self._say(f"Book editor asked for {len(record['issues'])} rewrites")
         for position, issue in enumerate(record["issues"]):
             if position in record["done"]:
                 continue

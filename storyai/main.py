@@ -159,6 +159,80 @@ def _report_quality(reporter: Any, writer: Writer, config: Config, book: int, ch
         add(book, chapter, prose_metrics.chapter_quality(f"{book}.{chapter}", store, config))
 
 
+def _track(reporter: Any, method: str, *args: Any, **kwargs: Any) -> None:
+    """Send a progress event if the reporter supports it (tests may pass doubles)."""
+    handler = getattr(reporter, method, None)
+    if callable(handler):
+        handler(*args, **kwargs)
+
+
+def _setup_progress(reporter: Any, config: Config, state: RunState) -> None:
+    """Declare the run's books to the progress model and mark work already on disk.
+
+    Planned books use their outline's chapter targets; unplanned books an
+    estimate from the config. Finished steps found in ``state.json`` (a
+    resumed run, or an ``audio`` run after writing) count as done.
+    """
+    if not callable(getattr(reporter, "progress_setup", None)):
+        return
+    books = [1] if config.trial_active else list(range(1, config.num_books + 1))
+    plans: Dict[int, List[int]] = {}
+    for book in books:
+        targets: List[int] = []
+        outline_path = state.step_path("plan", book, 0, "outline")
+        if state.is_done("plan", book, 0, "outline") and outline_path.is_file():
+            try:
+                targets = [
+                    int(c.get("target_words") or config.words_per_chapter)
+                    for c in _read_json(outline_path)["chapters"]
+                ]
+            except (OSError, ValueError, KeyError, TypeError):
+                targets = []
+        if not targets:
+            total = config.target_words_for_book(book)
+            count = max(1, _estimated_chapters(config, book))
+            targets = [max(1, total // count)] * count
+        if config.trial_active:
+            targets = targets[: config.trial_chapters]
+        plans[book] = targets
+    reporter.progress_setup(
+        plans,
+        audio=(config.trial_audio if config.trial_active else True),
+        review=config.review_enabled and config.book_revision and config.adaptive_planning,
+        trial=config.trial_active,
+    )
+    if state.is_done("plan", 0, 0, "arc"):
+        reporter.progress_done("series_plan")
+    for book, targets in plans.items():
+        finalized = state.is_done("audio", book, 0, "finalized")
+        if finalized or state.is_done("plan", book, 0, "title"):
+            reporter.progress_done("book_plan", book)
+        review_path = state.step_path("write", book, 0, "book_review")
+        if finalized or (review_path.is_file() and '"complete": true' in review_path.read_text(encoding="utf-8")):
+            reporter.progress_done("book_review", book)
+        for chapter in range(1, len(targets) + 1):
+            if finalized or state.is_done("write", book, chapter, "ledger_ch"):
+                reporter.progress_done("write", book, chapter, _chapter_words(state, book, chapter))
+            if finalized or state.is_done("audio", book, chapter, "mp3"):
+                reporter.progress_done("audio", book, chapter)
+
+
+def _estimated_chapters(config: Config, book: int) -> int:
+    if not config.adaptive_planning:
+        return config.chapters_per_book
+    low, high = config.chapter_count_range(book)
+    guess = round(config.target_words_for_book(book) / config.words_per_chapter)
+    return max(low, min(high, guess))
+
+
+def _chapter_words(state: RunState, book: int, chapter: int) -> Optional[int]:
+    path = state.step_path("write", book, chapter, "chapter")
+    try:
+        return len(path.read_text(encoding="utf-8").split())
+    except OSError:
+        return None
+
+
 def _rebalance_outline(
     config: Config, outline: Dict[str, Any], book: int, chapter: int, written: int
 ) -> Dict[str, Any]:
@@ -229,14 +303,21 @@ def run_pipeline(
 
     planner = Planner(config, state, llm)
     writer = Writer(config, state, llm)
+    writer.report = getattr(reporter, "set_detail", None)
+    _setup_progress(reporter, config, state)
 
     reporter.set_step("plan")
+    series_planned = state.is_done("plan", 0, 0, "arc")
+    if not series_planned:
+        _track(reporter, "progress_begin", "series_plan")
     reporter.set_detail("Building series bible")
     bible = planner.series_bible()
     reporter.set_detail("Writing a sample of the narration voice")
     planner.voice_sample(bible)
     reporter.set_detail("Planning the book arc")
     arc = planner.series_arc(bible)
+    if not series_planned:
+        _track(reporter, "progress_end", "series_plan")
 
     books = [1] if config.trial_active else range(1, config.num_books + 1)
     for book in books:
@@ -245,6 +326,9 @@ def run_pipeline(
         reporter.set_book(book, config.num_books)
         arc_entry = arc[book - 1]
         prior_book_summary, final_ledger = _prior_book_context(state, book)
+        book_planned = state.is_done("plan", book, 0, "title")
+        if not book_planned:
+            _track(reporter, "progress_begin", "book_plan", book)
         if config.adaptive_planning:
             reporter.set_detail("Planning the book")
             book_plan = planner.book_plan(
@@ -275,10 +359,24 @@ def run_pipeline(
         last_chapter = (
             min(num_chapters, config.trial_chapters) if config.trial_active else num_chapters
         )
+        _track(
+            reporter, "progress_plan_book", book,
+            [int(c.get("target_words") or config.words_per_chapter)
+             for c in outline["chapters"][:last_chapter]],
+        )
+        if book_planned:
+            _track(reporter, "progress_done", "book_plan", book)
+        else:
+            _track(reporter, "progress_end", "book_plan", book)
         ledger = final_ledger
         written_words = 0  # words in this book's chapters so far
         for chapter in range(1, last_chapter + 1):
             reporter.set_chapter(chapter, num_chapters)
+            chapter_done = state.is_done("write", book, chapter, "ledger_ch")
+            # A chapter resumed part-way is finished but not timed.
+            chapter_resumed = writer._sidecar_path(book, chapter).is_file()
+            if not chapter_done:
+                _track(reporter, "progress_begin", "write", book, chapter)
             prior_summaries: Dict[int, str] = {}
             for prev in range(1, chapter):
                 text = _read_text_if_exists(
@@ -342,6 +440,11 @@ def run_pipeline(
             )
             threads.sync_from_ledger(ledger, book, chapter)
             threads.save()
+            if chapter_done:
+                _track(reporter, "progress_done", "write", book, chapter, len(text.split()))
+            else:
+                _track(reporter, "progress_end", "write", book, chapter, len(text.split()),
+                       measured=not chapter_resumed)
 
         if config.trial_active:
             _release_model(llm)
@@ -360,9 +463,13 @@ def run_pipeline(
         if config.adaptive_planning:
             reporter.set_step("book_revision")
             reporter.set_detail("Reviewing the whole book")
+            review_path = state.step_path("write", book, 0, "book_review")
+            resumed = review_path.is_file()
+            _track(reporter, "progress_begin", "book_review", book)
             writer.revise_book(
                 book, outline, bible, ledger, threads_block=threads.summary_block()
             )
+            _track(reporter, "progress_end", "book_review", book, measured=not resumed)
 
         reporter.set_step("book_summary")
         writer.book_summary(book, num_chapters)
@@ -457,6 +564,12 @@ def _audio_phase(
             )
             raw_wav = state.step_path("audio", book, chapter, "synth")
             fingerprint = _chapter_fingerprint(type(engine).__name__, script, voices)
+            chapter_words = sum(len(str(s.get("text", "")).split()) for s in script["segments"])
+            audio_done = state.is_done("audio", book, chapter, "mp3") and state.is_done(
+                "audio", book, chapter, "synth"
+            ) and _cache_matches(raw_wav, fingerprint)
+            if not audio_done:
+                _track(reporter, "progress_begin", "audio", book, chapter)
             if reporter is not None:
                 reporter.set_step("synthesize")
             if not (
@@ -497,6 +610,10 @@ def _audio_phase(
                     reporter.set_detail("Encoding chapter MP3")
                 assemble_chapter(raw_wav, mp3_path, run=run)
                 state.mark_done("audio", book, chapter, "mp3")
+            if audio_done:
+                _track(reporter, "progress_done", "audio", book, chapter, chapter_words)
+            else:
+                _track(reporter, "progress_end", "audio", book, chapter, chapter_words)
 
 
 def write_beats(
@@ -707,9 +824,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                 total_words=total_words,
                 on_update=dashboard.update,
             )
+            dashboard.set_provider(reporter.snapshot)
             print(f"Progress dashboard: {dashboard_url}")
             _open_dashboard(dashboard_url)
             reporter.start(total_books, total_chapters)
+            _setup_progress(reporter, config, state)
             try:
                 if config.trial_active:
                     _audio_phase(
@@ -742,6 +861,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             total_words=total_words,
             on_update=dashboard.update,
         )
+        dashboard.set_provider(reporter.snapshot)
         print(f"Progress dashboard: {dashboard_url}")
         _open_dashboard(dashboard_url)
         reporter.start(total_books, total_chapters)

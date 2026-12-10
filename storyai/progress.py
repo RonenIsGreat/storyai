@@ -38,7 +38,7 @@ Unknown values are written as ``--``.
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -90,6 +90,21 @@ def log_event(
             fh.write(line + "\n")
     except OSError:
         pass
+
+
+def format_duration(seconds: float) -> str:
+    """``2d 04h``, ``1h 05m``, ``45m 12s`` or ``12s``."""
+    seconds = max(0, int(seconds))
+    days, rem = divmod(seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    if days:
+        return f"{days}d {hours:02d}h"
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    if minutes:
+        return f"{minutes}m {secs:02d}s"
+    return f"{secs}s"
 
 
 class _NoopConsole:
@@ -158,6 +173,11 @@ class ProgressReporter:
         self.finished: bool = False
         #: Per-chapter prose metrics for the dashboard (newest last).
         self.quality: list[Dict[str, Any]] = []
+        #: Whole-run progress model (chapter / book / series ETAs); see
+        #: :mod:`storyai.eta`. Its learned speeds live in progress_stats.json.
+        from storyai.eta import ProgressModel
+
+        self.model = ProgressModel(self.root / "progress_stats.json")
 
     # ------------------------------------------------------------------
     # Public API
@@ -207,6 +227,50 @@ class ProgressReporter:
         """Update the current activity within a step without extra output."""
         self.detail = detail
         self._refresh(batch=bool(detail))
+
+    # -- whole-run progress (see storyai.eta) ---------------------------------
+
+    def progress_setup(self, books: Dict[int, list], **flags: Any) -> None:
+        """Declare the books in scope with estimated chapter targets."""
+        self.model.setup(books, **flags)
+        self._refresh()
+
+    def progress_plan_book(self, book: int, targets: list) -> None:
+        self.model.plan_book(book, targets)
+        self._refresh()
+
+    def progress_begin(self, kind: str, book: Optional[int] = None, chapter: Optional[int] = None) -> None:
+        self.model.begin(kind, book, chapter)
+        self._refresh()
+
+    def progress_end(self, kind: str, book: Optional[int] = None, chapter: Optional[int] = None,
+                     words: Optional[int] = None, measured: bool = True) -> None:
+        self.model.end(kind, book, chapter, words, measured)
+        self._refresh()
+
+    def progress_done(self, kind: str, book: Optional[int] = None, chapter: Optional[int] = None,
+                      words: Optional[int] = None) -> None:
+        self.model.mark_done(kind, book, chapter, words)
+
+    def overall(self) -> Dict[str, Any]:
+        """Chapter / book / series progress with remaining seconds and finish times."""
+        fraction = None
+        if self.step == "synthesize" and self._work_total_units:
+            fraction = self._work_completed_units / self._work_total_units
+        summary = self.model.summary(work_fraction=fraction)
+        now = datetime.now().astimezone()
+        for key in ("item", "book", "series"):
+            part = summary.get(key)
+            if part and part.get("eta_seconds") is not None and not self.finished:
+                part["eta"] = format_duration(part["eta_seconds"])
+                part["finish_at"] = (now + timedelta(seconds=part["eta_seconds"])).isoformat(
+                    timespec="minutes"
+                )
+        if self.finished:
+            for key in ("item", "book", "series"):
+                if key in summary:
+                    summary[key].update(percent=100.0, eta_seconds=0, eta="done")
+        return summary
 
     def add_chapter_quality(self, book: int, chapter: int, row: Dict[str, Any]) -> None:
         """Record a written chapter's prose metrics (shown on the dashboard)."""
@@ -376,6 +440,7 @@ class ProgressReporter:
             "elapsed_seconds": elapsed,
             "finished": self.finished,
             "quality": list(self.quality),
+            "overall": self.overall(),
         }
 
     def _print_separator(self) -> None:
@@ -429,14 +494,7 @@ class ProgressReporter:
         seconds = self.eta_seconds()
         if seconds is None:
             return "--"
-        seconds = int(seconds)
-        hours, rem = divmod(seconds, 3600)
-        minutes, secs = divmod(rem, 60)
-        if hours:
-            return f"{hours}h {minutes:02d}m"
-        if minutes:
-            return f"{minutes}m {secs:02d}s"
-        return f"{secs}s"
+        return format_duration(seconds)
 
     # ------------------------------------------------------------------
     # Rendering
@@ -493,8 +551,25 @@ class ProgressReporter:
                 work_line,
                 f"Rate: {rate_line}",
                 f"ETA: {self.eta_text()} ({eta_scope})",
+                *self._overall_lines(),
             ]
         )
+
+    def _overall_lines(self) -> list:
+        """Book and series progress lines for the console view."""
+        try:
+            summary = self.overall()
+        except Exception:  # a display helper must never stop a run
+            return []
+        lines = []
+        for key in ("book", "series"):
+            part = summary.get(key)
+            if part:
+                lines.append(
+                    f"{part['label']}: {part['percent']:.0f}% done, "
+                    f"about {part.get('eta', '--')} left"
+                )
+        return lines
 
     def render(self) -> Any:
         """Rich renderable (a Panel) when rich is available, else plain text."""

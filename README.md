@@ -315,7 +315,27 @@ Subcommands:
   `output/series/voices/preview/<character>.mp3` (optional listening check;
   the run never waits for it).
 
-The dashboard refreshes automatically while the command is running. It is
+The dashboard shows:
+
+- **Overall**: progress bars for the whole series (or the trial), the
+  current book and the current item (planning, writing chapter N,
+  reviewing the book, voicing chapter N), each with the time left and a
+  "done around" clock time, plus the book's phases (plan, write, book
+  review, audio) with chapter counts.
+- **Current step**: what is happening right now (drafting scene 2 of 3,
+  reviewing, cutting padding, checking continuity, scoring the chapter,
+  rewriting a scene...), the step's own progress, the token rate, and the
+  measured minutes per chapter for writing and for audio.
+- **Chapter quality**: each written chapter's prose metrics.
+
+ETAs come from measured speeds: seconds per target word for writing
+(every review cycle included) and per written word for audio, learned as
+the run goes and saved to `output/progress_stats.json`, so a resumed run
+or the next book starts from real numbers. Until the first chapter is
+written they are starting guesses, and the page says so. Work already on
+disk counts as done when a run starts.
+
+The dashboard refreshes every second while the command is running. It is
 read-only and listens on localhost only.
 
 Errors are printed to `stderr` as `error: <message>` and the CLI exits

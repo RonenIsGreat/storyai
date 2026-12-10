@@ -247,9 +247,10 @@ def test_eta_text_hours_format(tmp_path):
 
     seconds = 100000 / (1.0 * WORDS_PER_TOKEN)
     assert seconds >= 3600
-    hours, rem = divmod(int(seconds), 3600)
-    minutes, _secs = divmod(rem, 60)
-    expected = f"{hours}h {minutes:02d}m"
+    # Past 24 hours the ETA switches to days and hours.
+    days, rem = divmod(int(seconds), 86400)
+    hours, _rem = divmod(rem, 3600)
+    expected = f"{days}d {hours:02d}h" if days else f"{hours}h {_rem // 60:02d}m"
     assert reporter.eta_text() == expected
 
 

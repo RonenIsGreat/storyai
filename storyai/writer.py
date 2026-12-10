@@ -459,6 +459,16 @@ class Writer(RevisionMixin):
         self.config = config
         self.state = state
         self.llm = llm
+        #: Optional callback that receives a short activity line (the
+        #: progress display's "what is happening now").
+        self.report: Optional[Any] = None
+
+    def _say(self, text: str) -> None:
+        if callable(self.report):
+            try:
+                self.report(text)
+            except Exception:  # a display hook must never stop a run
+                pass
 
     # ------------------------------------------------------------------
     # Path helpers
@@ -914,6 +924,7 @@ class Writer(RevisionMixin):
             if index in ctx.completed:
                 continue
             target_words = targets[index]
+            self._say(f"Drafting scene {index + 1} of {len(cards)}")
             prompt = self._scene_prompt(
                 card["summary"],
                 bible,
@@ -1233,6 +1244,7 @@ class Writer(RevisionMixin):
         blocks, prose, notes = parsed
         review = None
         if self.config.review_enabled:
+            self._say(f"Reviewing scene {index + 1}")
             blocks, prose, review = self._review_scene(
                 prompt, prose, blocks, card, target_words, cast,
                 character_names, narration_speaker, present_names,
@@ -1242,6 +1254,7 @@ class Writer(RevisionMixin):
             # A kept revision records its own notes; otherwise the draft's.
             review.setdefault("speaker_notes", notes)
         if self.config.review_enabled and self.config.cut_pass:
+            self._say(f"Cutting padding from scene {index + 1}")
             blocks, prose, cut = self._cut_pass(
                 prose, blocks, card, target_words, cast, character_names,
                 narration_speaker, present_names,
@@ -1249,6 +1262,7 @@ class Writer(RevisionMixin):
             if cut:
                 review = dict(review or {})
                 review["cuts"] = cut
+        self._say(f"Labelling emotions in scene {index + 1}")
         blocks = self._label_emotions(blocks)
         return blocks, prose, review
 
