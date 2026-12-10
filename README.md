@@ -187,7 +187,7 @@ Each book gets a square 1600px `cover.jpg` with the series and book
 number, the title and the author. With `cover.style: ai` (default) the
 art is painted by Stable Diffusion XL on your GPU from a scene the
 planner describes for the book (`cover_art` in `title.json`); this needs
-`pip install diffusers accelerate` and downloads the model once (~7 GB).
+`pip install "diffusers<0.40" accelerate` and downloads the model once (~7 GB).
 If that is not installed or fails, a designed cover (colour gradient,
 light and glow, generated from the title) is used instead, so a book
 always has a cover. `cover.style: text` always uses the designed cover;
@@ -387,7 +387,7 @@ pip install -r requirements.txt
 # NVIDIA GPU: CUDA-enabled PyTorch (needed for Qwen3-TTS on the GPU)
 python -m pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128
 # Optional: painted book covers (cover.style: ai) with Stable Diffusion XL
-pip install diffusers accelerate
+pip install "diffusers<0.40" accelerate
 ```
 
 `requirements.txt` is the dependency floor and selects the llama.cpp CUDA

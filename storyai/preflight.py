@@ -105,7 +105,7 @@ def preflight(
         if not (has_module("diffusers") and has_module("accelerate")):
             warnings.append(
                 "cover.style is ai but diffusers/accelerate are not installed: "
-                "books get the designed text cover (pip install diffusers accelerate)"
+                "books get the designed text cover (pip install 'diffusers<0.40' accelerate)"
             )
 
     if getattr(config, "trial_active", False):

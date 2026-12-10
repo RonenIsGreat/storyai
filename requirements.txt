@@ -12,5 +12,7 @@ PyYAML>=6.0
 rich>=13.0
 qwen-tts>=0.1.1
 # Book covers (designed covers and lettering). Painted covers
-# (cover.style: ai) also need: pip install diffusers accelerate
+# (cover.style: ai) also need: pip install "diffusers<0.40" accelerate
+# (diffusers 0.40+ needs huggingface-hub 1.x, which clashes with qwen-tts's
+# pinned transformers 4.57.3.)
 Pillow>=10.1

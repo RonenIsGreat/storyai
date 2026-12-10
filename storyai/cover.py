@@ -297,7 +297,7 @@ def make_cover(
         if art is not None:
             kind = "ai"
         elif log and factory is None:
-            log("no cover art model (pip install diffusers accelerate): using a designed cover")
+            log("no cover art model (pip install 'diffusers<0.40' accelerate): using a designed cover")
     if art is None:
         art = designed_background(title)
     series_line = series if series else ""
