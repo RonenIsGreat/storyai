@@ -81,7 +81,7 @@ def test_artifact_without_state_entry_is_not_done(tmp_path):
 
     # Artifact alone could be a half-finished leftover: not done.
     assert state.is_done(*step) is False
-    assert state.completed_steps() == []
+    assert not state.state_file.exists()
 
 
 def test_resume_simulation_delete_later_artifact(tmp_path):
@@ -102,28 +102,6 @@ def test_resume_simulation_delete_later_artifact(tmp_path):
     # Earlier step stays done; the later one re-opens for redo.
     assert state.is_done(*step_a) is True
     assert state.is_done(*step_b) is False
-    assert state.next_incomplete([step_a, step_b]) == step_b
-
-
-def test_completed_steps_and_next_incomplete(tmp_path):
-    state = RunState(root=tmp_path, num_books=2, chapters_per_book=2)
-    # is_done needs artifact + state entry, so create both for done steps.
-    for step in (("plan", 0, 0, "bible"), ("plan", 0, 0, "arc")):
-        atomic_write(state.step_path(*step), "{}")
-        state.mark_done(*step)
-
-    assert state.completed_steps() == ["plan:0:0:arc", "plan:0:0:bible"]
-
-    pending = [
-        ("plan", 0, 0, "bible"),
-        ("plan", 0, 0, "arc"),
-        ("audio", 0, 0, "voices"),
-        ("plan", 1, 0, "outline"),
-    ]
-    assert state.next_incomplete(pending) == ("audio", 0, 0, "voices")
-    atomic_write(state.step_path("audio", 0, 0, "voices"), "{}")
-    state.mark_done("audio", 0, 0, "voices")
-    assert state.next_incomplete(pending) == ("plan", 1, 0, "outline")
 
 
 def test_mark_done_is_atomic_and_idempotent(tmp_path):
@@ -170,7 +148,6 @@ def test_clear_book_without_state_file_is_a_noop(tmp_path):
     state.clear_book(1)
 
     assert not state.state_file.exists()
-    assert state.completed_steps() == []
 
 
 # ----------------------------------------------------------------------

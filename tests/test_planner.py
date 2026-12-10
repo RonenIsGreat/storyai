@@ -1,4 +1,4 @@
-"""Unit tests for storyai.planner (bible, arc, outlines with mocked LLM).
+"""Unit tests for storyai.planner (bible, arc, book plan, title; mocked LLM).
 
 Most tests mock the LLM at the ``complete_json`` level (a ``Mock`` with the
 payload pre-configured) to check artifact persistence, resume and prompt
@@ -15,8 +15,9 @@ import yaml
 
 from storyai.config import Config
 from storyai.llm import LLMClient, LLMError
-from storyai.planner import Planner, validate_bible, validate_outline, validate_title
+from storyai.planner import Planner, validate_bible, validate_title
 from storyai.state import RunState, write_json
+from tests.test_adaptive_pipeline import BOOK_PLAN
 
 
 # ---------------------------------------------------------------------------
@@ -32,8 +33,11 @@ def make_config(tmp_path) -> Config:
         "tone": "atmospheric",
         "audience": "adult readers",
         "num_books": 2,
-        "chapters_per_book": 2,
-        "words_per_chapter": 3000,
+        "book_length": {
+            "target_words": 6000,
+            "chapters": {"min": 2, "max": 2},
+            "chapter_words": {"min": 1500, "typical": 3000, "max": 6000},
+        },
         "pov": "third person limited",
         "llm_model_path": "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
     }
@@ -119,25 +123,6 @@ def valid_arc(num_books=2):
             "change": "The light becomes self-sustaining; the island is free but Mara is gone.",
         },
     ][:num_books]
-
-
-def valid_outline(chapters_per_book=2):
-    chapters = []
-    for number in range(1, chapters_per_book + 1):
-        chapters.append(
-            {
-                "number": number,
-                "title": f"Chapter {number}",
-                "summary": f"Things happen in chapter {number}.",
-                "beats": [
-                    f"Mara climbs the lamp tower in chapter {number}.",
-                    f"The wick drowns and the light gutters (chapter {number}).",
-                    f"Old Fen arrives with oil and a warning (chapter {number}).",
-                    f"The Drowned scratch at the door; Mara relights the wick (chapter {number}).",
-                ],
-            }
-        )
-    return {"chapters": chapters}
 
 
 # ---------------------------------------------------------------------------
@@ -291,89 +276,20 @@ def test_series_arc_rejects_wrong_book_count(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# book_outline
+# book_plan continuity
 # ---------------------------------------------------------------------------
 
 
-def test_book_outline_saves_artifact_and_marks_done(tmp_path):
-    outline = valid_outline()
+def test_book_plan_prompt_includes_prior_summary_and_ledger(tmp_path):
     llm = Mock()
-    llm.complete_json.return_value = outline
-    planner, state = make_planner(tmp_path, llm)
-
-    arc_entry = valid_arc()[0]
-    result = planner.book_outline(1, arc_entry)
-
-    assert result == outline
-    path = tmp_path / "output" / "book_01" / "outline.json"
-    assert path.is_file()
-    assert json.loads(path.read_text(encoding="utf-8")) == outline
-    assert state.is_done("plan", 1, 0, "outline")
-    # Prompt embeds the arc entry's goal and the book position.
-    prompt = llm.complete_json.call_args.args[0]
-    assert "keeps the light burning" in prompt
-    assert "book 1 of 2" in prompt
-
-
-def test_book_outline_rejects_two_beats_then_succeeds(tmp_path):
-    bad_outline = valid_outline()
-    bad_outline["chapters"][0]["beats"] = ["only one beat", "and a second"]
-    good_outline = valid_outline()
-    llm, mock_client, _ = make_real_llm()
-    mock_client.chat.completions.create.side_effect = [
-        response_with(json.dumps(bad_outline)),
-        response_with(json.dumps(good_outline)),
-    ]
-    planner, state = make_planner(tmp_path, llm)
-
-    result = planner.book_outline(1, valid_arc()[0])
-
-    # Real validator rejected the 2-beat chapter; the valid payload was saved.
-    assert mock_client.chat.completions.create.call_count == 2
-    assert result == good_outline
-    assert state.is_done("plan", 1, 0, "outline")
-    saved = json.loads(
-        (tmp_path / "output" / "book_01" / "outline.json").read_text(encoding="utf-8")
-    )
-    assert saved == good_outline
-    # The retry prompt carries the beats error.
-    prompts = user_prompts(mock_client)
-    assert "3 to 5 beats" in prompts[1]
-
-
-def test_validate_outline_unit_cases():
-    assert validate_outline(valid_outline(), 2) is None
-    # 2 beats -> rejected.
-    bad = valid_outline()
-    bad["chapters"][0]["beats"] = ["a", "b"]
-    with pytest.raises(ValueError, match="3 to 5 beats"):
-        validate_outline(bad, 2)
-    # 6 beats -> rejected.
-    bad = valid_outline()
-    bad["chapters"][1]["beats"] = [f"beat {i}" for i in range(6)]
-    with pytest.raises(ValueError, match="3 to 5 beats"):
-        validate_outline(bad, 2)
-    # Empty beat string -> rejected.
-    bad = valid_outline()
-    bad["chapters"][0]["beats"][0] = "   "
-    with pytest.raises(ValueError, match="non-empty string"):
-        validate_outline(bad, 2)
-    # Wrong chapter count -> rejected.
-    bad = valid_outline(chapters_per_book=3)
-    with pytest.raises(ValueError, match="at most 2"):
-        validate_outline(bad, 2)
-
-
-def test_book_outline_prompt_includes_prior_summary_and_ledger(tmp_path):
-    llm = Mock()
-    llm.complete_json.return_value = valid_outline()
+    llm.complete_json.return_value = BOOK_PLAN
     planner, _ = make_planner(tmp_path, llm)
 
     ledger = {
         "locations": ["The Lamp Room", "Veth Harbor"],
         "facts": ["Mara is bound to the island"],
     }
-    planner.book_outline(
+    planner.book_plan(
         2,
         valid_arc()[1],
         prior_book_summary="Book 1 ended with Mara accepting the keeper's curse.",
@@ -387,28 +303,16 @@ def test_book_outline_prompt_includes_prior_summary_and_ledger(tmp_path):
     assert "The Lamp Room" in prompt
 
 
-def test_book_outline_prompt_omits_continuity_for_first_book(tmp_path):
+def test_book_plan_prompt_omits_continuity_for_first_book(tmp_path):
     llm = Mock()
-    llm.complete_json.return_value = valid_outline()
+    llm.complete_json.return_value = BOOK_PLAN
     planner, _ = make_planner(tmp_path, llm)
 
-    planner.book_outline(1, valid_arc()[0])
+    planner.book_plan(1, valid_arc()[0])
 
     prompt = llm.complete_json.call_args.args[0]
     assert "Previous book summary" not in prompt
-    assert "Final ledger" not in prompt
-
-
-def test_book_outline_prompt_demands_concrete_beats(tmp_path):
-    llm = Mock()
-    llm.complete_json.return_value = valid_outline()
-    planner, _ = make_planner(tmp_path, llm)
-
-    planner.book_outline(1, valid_arc()[0])
-
-    prompt = llm.complete_json.call_args.args[0]
-    assert "3 to 5 concrete, specific beats" in prompt
-    assert "who does what" in prompt
+    assert "Continuity facts from earlier books" not in prompt
 
 
 # ---------------------------------------------------------------------------
@@ -513,17 +417,16 @@ def test_series_bible_resume_makes_no_llm_call(tmp_path):
     llm.complete_json.assert_not_called()
 
 
-def test_book_outline_resume_makes_no_llm_call(tmp_path):
-    outline = valid_outline()
+def test_book_plan_resume_makes_no_llm_call(tmp_path):
     llm = Mock()
     planner, state = make_planner(tmp_path, llm)
 
-    write_json(state.step_path("plan", 1, 0, "outline"), outline)
-    state.mark_done("plan", 1, 0, "outline")
+    write_json(state.step_path("plan", 1, 0, "book_plan"), BOOK_PLAN)
+    state.mark_done("plan", 1, 0, "book_plan")
 
-    result = planner.book_outline(1, valid_arc()[0])
+    result = planner.book_plan(1, valid_arc()[0])
 
-    assert result == outline
+    assert result == BOOK_PLAN
     llm.complete_json.assert_not_called()
 
 
@@ -537,25 +440,25 @@ def test_full_planning_chain_produces_all_artifacts(tmp_path):
     llm.complete_json.side_effect = [
         valid_bible(),
         {"books": valid_arc()},
-        valid_outline(),
+        BOOK_PLAN,
     ]
     planner, state = make_planner(tmp_path, llm)
 
     bible = planner.series_bible()
     arc = planner.series_arc(bible)
-    outline = planner.book_outline(1, arc[0])
+    plan = planner.book_plan(1, arc[0])
 
     assert llm.complete_json.call_count == 3
     output = tmp_path / "output"
     assert (output / "series" / "bible.json").is_file()
     assert (output / "series" / "arc.json").is_file()
-    assert (output / "book_01" / "outline.json").is_file()
+    assert (output / "book_01" / "book_plan.json").is_file()
     assert state.is_done("plan", 0, 0, "bible")
     assert state.is_done("plan", 0, 0, "arc")
-    assert state.is_done("plan", 1, 0, "outline")
+    assert state.is_done("plan", 1, 0, "book_plan")
     # Artifacts on disk match the returned values.
     assert json.loads((output / "series" / "bible.json").read_text(encoding="utf-8")) == bible
     assert json.loads((output / "series" / "arc.json").read_text(encoding="utf-8")) == arc
     assert json.loads(
-        (output / "book_01" / "outline.json").read_text(encoding="utf-8")
-    ) == outline
+        (output / "book_01" / "book_plan.json").read_text(encoding="utf-8")
+    ) == plan

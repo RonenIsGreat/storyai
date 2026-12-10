@@ -1,18 +1,17 @@
-"""Per-book finalization: move the finished audiobook out of the work tree.
+"""Per-book finalization: move the finished audiobook into the library.
 
-Once a book's chapter MP3s all exist, :func:`finalize_book` moves them
-into ``final/<slug>/`` (one directory per book, named from the book
-title), deletes the book's work tree (``output/book_XX``), resets the
-book's step keys in ``state.json``, and writes a series-level receipt
-(``series/finalized_book_XX.json``) recording the final location. The
-receipt lives at series level — a sibling of ``bible.json`` — so it
-survives the book-dir cleanup, exactly like the other book=0 series
-steps.
+Once a book's chapter MP3s all exist, :func:`finalize_book` writes it to an
+Audiobookshelf library folder (``final/<Author>/<Series>/Book N - <Title>/``:
+tagged chapter MP3s, cover, description, OPF metadata, the book's text as
+Markdown and EPUB, and the run report), archives the book's work tree to
+``output/archive/book_XX.zip`` and deletes it, resets the book's step keys
+in ``state.json``, and writes a series-level receipt
+(``series/finalized_book_XX.json``) recording the final location.
 
-The receipt is the commit point: it is written only AFTER the move and
-the cleanup, so a crash mid-way leaves the book un-finalized and
-re-runnable. A rerun of an already-finalized book takes the fast path
-and returns the receipt's stored final path without touching anything.
+The receipt is the commit point: it is written only AFTER the move and the
+cleanup, so a crash mid-way leaves the book un-finalized and re-runnable. A
+rerun of an already-finalized book takes the fast path and returns the
+receipt's stored final path without touching anything.
 """
 
 from __future__ import annotations
@@ -22,10 +21,9 @@ import os
 import re
 import shutil
 import zipfile
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-
-from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 from xml.sax.saxutils import escape
 
@@ -33,22 +31,6 @@ from .assemble import AssemblyError, tag_mp3
 from .manuscript import export_manuscript
 from .progress import log_event
 from .state import RunState, write_json
-
-#: Fallback slug when the title sanitizes to nothing.
-_FALLBACK_SLUG = "book"
-#: Maximum slug length; longer titles are truncated.
-_MAX_SLUG_LEN = 60
-
-
-def sanitize_title(title: str) -> str:
-    """Turn a book title into a safe directory slug.
-
-    Lowercases, replaces runs of non-alphanumerics with ``-``, strips
-    leading/trailing ``-``, caps at 60 chars and falls back to ``"book"``
-    if the result is empty.
-    """
-    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:_MAX_SLUG_LEN].strip("-")
-    return slug or _FALLBACK_SLUG
 
 
 @dataclass
@@ -278,14 +260,12 @@ def finalize_book(
     book_title: str,
     final_root: Path | str = "final",
     num_chapters: int | None = None,
-    meta: Optional[BookMeta] = None,
+    *,
+    meta: BookMeta,
     tagger: Optional[Callable[..., Path]] = None,
 ) -> Path:
-    """Finalize *book*: move its chapter MP3s out of the work tree and reset it.
-
-    With *meta* the book goes into an Audiobookshelf library layout (see
-    :func:`_write_library_book`); without it, into ``final/<slug>/`` as
-    plain ``chapter_NN.mp3`` files.
+    """Finalize *book*: write it to the library (see :func:`_write_library_book`)
+    and reset its work tree.
 
     Steps, in order:
 
@@ -296,15 +276,15 @@ def finalize_book(
        chapter count, else ``state.chapters_per_book``); a missing
        file raises :class:`AssemblyError` listing ALL missing files,
        before anything is moved.
-    3. Create ``final/<slug>/`` (``final_root`` defaults to ``"final"``);
-       on a name collision append ``-2``, ``-3``, ... until free.
-    4. Move each chapter MP3 into the final dir.
-    5. Copy the book summary and final ledger to ``series/`` (the next
-       book is planned from them), then delete the book's work tree
-       (``output/book_XX``).
-    6. Clear the book's step keys from state.json (series-level keys,
+    3. Write the library folder (:func:`library_dir`; on a name collision
+       `` (2)``, `` (3)``, ... is appended) with the tagged MP3s, cover,
+       metadata, manuscript and report.
+    4. Copy the book summary and final ledger to ``series/`` (the next
+       book is planned from them), archive the book's work tree, then
+       delete it (``output/book_XX``).
+    5. Clear the book's step keys from state.json (series-level keys,
        book=0, are untouched).
-    7. Write the series-level receipt and mark the step done — the
+    6. Write the series-level receipt and mark the step done — the
        commit point. Returns the final dir.
     """
     receipt_path = state.step_path("audio", book, 0, "finalized")
@@ -317,7 +297,7 @@ def finalize_book(
     if num_chapters is None:
         raise ValueError("finalize_book needs chapters_per_book to be known")
     audio_dir = state.step_path("audio", book, 1, "mp3").parent
-    moved = _moved_final_dir(state, book) if meta is not None else None
+    moved = _moved_final_dir(state, book)
     if moved is not None and not all(
         (audio_dir / f"chapter_{i:02d}.mp3").is_file() for i in range(1, num_chapters + 1)
     ):
@@ -334,18 +314,7 @@ def finalize_book(
             f"missing chapter MP3(s) for book {book:02d}: {', '.join(missing)}"
         )
 
-    if meta is None:
-        slug = sanitize_title(book_title)
-        final_dir = Path(final_root) / slug
-        suffix = 2
-        while final_dir.exists():
-            final_dir = final_dir.parent / f"{slug}-{suffix}"
-            suffix += 1
-        final_dir.mkdir(parents=True)
-        for i in range(1, num_chapters + 1):
-            shutil.move(str(audio_dir / f"chapter_{i:02d}.mp3"), str(final_dir / f"chapter_{i:02d}.mp3"))
-    else:
-        final_dir = _write_library_book(state, book, audio_dir, num_chapters, final_root, meta, tagger)
+    final_dir = _write_library_book(state, book, audio_dir, num_chapters, final_root, meta, tagger)
 
     # The next book is planned from this book's summary and final ledger:
     # keep copies under series/ before the work tree goes.

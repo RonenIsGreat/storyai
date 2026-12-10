@@ -1,10 +1,10 @@
 """StoryAI CLI: per-book pipeline (write, audio, finalize) with resume.
 
-``run`` drives the whole series: planning (bible, arc), then per book —
-outline, book title, per chapter (write, summarize, tag dialogue), book
-summary, the ledger fold, then the audio phase (voice casting, synthesis,
-MP3 encode) and finalize (move the chapter MP3s into
-``final/<title-slug>/``).
+``run`` drives the whole series: planning (bible, voice sample, arc), then
+per book — book plan, outline, title, per chapter (scene plan, write and
+review, summary, ledger fold), the book review and summary, then the audio
+phase (voice casting, synthesis, MP3 encode), the cover, the run report
+and finalize (the Audiobookshelf library folder under ``final/``).
 
 Resume: every step is guarded by ``RunState.is_done`` (artifact exists
 AND recorded in ``state.json``), so an interrupted run re-enters at the
@@ -37,27 +37,27 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
-from datetime import datetime
 import sys
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .assemble import assemble_chapter
-from .announce import announcement_segments
-from .config import Config
-from .dashboard import ProgressDashboard
-from .cover import make_cover
-from .finalize import BookMeta, finalize_book
 from . import memory as scene_memory
 from . import metrics as prose_metrics
-from .threads import ThreadBook
+from .announce import announcement_segments
+from .assemble import assemble_chapter
+from .config import Config
+from .cover import make_cover
+from .dashboard import ProgressDashboard
+from .finalize import BookMeta, finalize_book
 from .llm import LLMClient, ModelPool, RoleLLM
 from .planner import Planner, rebalance_targets
 from .preflight import preflight
 from .progress import ProgressReporter, log_event
 from .report import book_report, report_markdown, run_health
 from .state import RunState, atomic_write, write_json
+from .threads import ThreadBook
 from .tts import (
     TtsEngine,
     _cache_matches,
@@ -65,7 +65,7 @@ from .tts import (
     _write_cache_record,
 )
 from .voices import cast_voices, create_engine
-from .writer import Writer, load_beats_yaml
+from .writer import Writer
 
 #: The config in the project folder (next to the ``storyai`` package).
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config.yaml"
@@ -87,7 +87,7 @@ def _release_model(runtime: Any) -> None:
 
 
 def _chapter_count(state: RunState, config: Config, book: int) -> int:
-    """Chapters in *book*: the outline decides (adaptive planning), else the config."""
+    """Chapters in *book*: the outline's count, else ``book_length.chapters.max``."""
     count = state.book_chapter_count(book)
     return count if count else config.chapters_per_book
 
@@ -297,7 +297,7 @@ def _setup_progress(reporter: Any, config: Config, state: RunState) -> None:
     reporter.progress_setup(
         plans,
         audio=(config.trial_audio if config.trial_active else True),
-        review=config.review_enabled and config.book_revision and config.adaptive_planning,
+        review=config.review_enabled and config.book_revision,
         trial=config.trial_active,
     )
     if state.is_done("plan", 0, 0, "arc"):
@@ -317,8 +317,6 @@ def _setup_progress(reporter: Any, config: Config, state: RunState) -> None:
 
 
 def _estimated_chapters(config: Config, book: int) -> int:
-    if not config.adaptive_planning:
-        return config.chapters_per_book
     low, high = config.chapter_count_range(book)
     guess = round(config.target_words_for_book(book) / config.words_per_chapter)
     return max(low, min(high, guess))
@@ -337,7 +335,7 @@ def _rebalance_outline(
 ) -> Dict[str, Any]:
     """Outline with chapters *chapter*.. retargeted after *written* words.
 
-    Adaptive planning only. When the words already written plus the
+    When the words already written plus the
     remaining outline targets run more than ``book_length.tolerance``
     over the book budget, the remaining targets are scaled down
     (:func:`~storyai.planner.rebalance_targets`); they never grow. The result depends only
@@ -372,7 +370,6 @@ def run_pipeline(
     engine: Optional[TtsEngine] = None,
     reporter: Optional[ProgressReporter] = None,
     run=None,
-    export: str = "m4b",
     review_llm: Any = None,
     final_root: Path = Path("final"),
 ) -> None:
@@ -387,14 +384,13 @@ def run_pipeline(
     not summarized or finalized, so a later run (more trial chapters, or
     no trial) continues from there with everything reused.
 
-    Per book: plan (with ``book_length`` set: book plan, then an outline
-    whose chapter count and lengths the planner chooses, then a
-    critique-and-revise pass), title, then per chapter: scene cards (adaptive
-    planning only), write, summarize and fold into the continuity ledger, so
+    Per book: book plan, an outline whose chapter count and lengths the
+    planner chooses (then critiqued and revised), title, then per chapter:
+    scene cards, write, summarize and fold into the continuity ledger, so
     each chapter is planned and written from the latest state. Then the
-    book summary, voicing (per-chapter synthesis + MP3 encode) and
-    finalization (chapter MP3s moved to ``final/<slug>/``). ``export`` is a
-    legacy argument kept for compatibility: it has no effect.
+    book review, book summary, voicing (per-chapter synthesis + MP3 encode),
+    cover, run report and finalization into the library
+    (:func:`~storyai.finalize.finalize_book`).
     """
     if engine is None:
         engine = create_engine(config)
@@ -433,24 +429,16 @@ def run_pipeline(
         book_planned = state.is_done("plan", book, 0, "title")
         if not book_planned:
             _track(reporter, "progress_begin", "book_plan", book)
-        if config.adaptive_planning:
-            reporter.set_detail("Planning the book")
-            book_plan = planner.book_plan(
-                book, arc_entry, prior_book_summary=prior_book_summary,
-                final_ledger=final_ledger,
-            )
-            reporter.set_detail("Outlining chapters")
-            outline = planner.adaptive_outline(
-                book, arc_entry, book_plan,
-                prior_book_summary=prior_book_summary, final_ledger=final_ledger,
-            )
-        else:
-            outline = planner.book_outline(
-                book,
-                arc_entry,
-                prior_book_summary=prior_book_summary,
-                final_ledger=final_ledger,
-            )
+        reporter.set_detail("Planning the book")
+        book_plan = planner.book_plan(
+            book, arc_entry, prior_book_summary=prior_book_summary,
+            final_ledger=final_ledger,
+        )
+        reporter.set_detail("Outlining chapters")
+        outline = planner.adaptive_outline(
+            book, arc_entry, book_plan,
+            prior_book_summary=prior_book_summary, final_ledger=final_ledger,
+        )
         book_title = planner.book_title(
             book,
             arc_entry,
@@ -490,26 +478,21 @@ def run_pipeline(
                 if text is not None:
                     prior_summaries[prev] = text
 
-            if config.adaptive_planning:
-                outline = _rebalance_outline(
-                    config, outline, book, chapter, written_words
-                )
-            entry = outline["chapters"][chapter - 1]
-            if config.adaptive_planning:
-                reporter.set_step("plan_chapter")
-                threads_block, required = threads.schedule(
-                    book, chapter, num_chapters,
-                    final_book=(book == config.num_books),
-                    max_age=config.thread_max_age,
-                )
-                chapter_plan = writer.plan_chapter(
-                    book, chapter, outline, bible, ledger=ledger,
-                    prior_summaries=prior_summaries,
-                    threads_block=threads_block, required_threads=required,
-                )
-                threads.touch(chapter_plan["scenes"], book, chapter)
-                threads.save()
-                entry = dict(entry, scenes=chapter_plan["scenes"])
+            outline = _rebalance_outline(config, outline, book, chapter, written_words)
+            reporter.set_step("plan_chapter")
+            threads_block, required = threads.schedule(
+                book, chapter, num_chapters,
+                final_book=(book == config.num_books),
+                max_age=config.thread_max_age,
+            )
+            chapter_plan = writer.plan_chapter(
+                book, chapter, outline, bible, ledger=ledger,
+                prior_summaries=prior_summaries,
+                threads_block=threads_block, required_threads=required,
+            )
+            threads.touch(chapter_plan["scenes"], book, chapter)
+            threads.save()
+            entry = dict(outline["chapters"][chapter - 1], scenes=chapter_plan["scenes"])
 
             reporter.set_step("write_scene")
             chapter_was_cached = state.is_done("write", book, chapter, "chapter")
@@ -557,7 +540,7 @@ def run_pipeline(
                 try:
                     _audio_phase(
                         config, state, engine, reporter=reporter, run=run,
-                        export=export, book=book, last_chapter=last_chapter,
+                        book=book, last_chapter=last_chapter,
                     )
                 finally:
                     _release_model(engine)
@@ -568,16 +551,15 @@ def run_pipeline(
             print(_trial_message(config, state, last_chapter, config.trial_audio))
             return
 
-        if config.adaptive_planning:
-            reporter.set_step("book_revision")
-            reporter.set_detail("Reviewing the whole book")
-            review_path = state.step_path("write", book, 0, "book_review")
-            resumed = review_path.is_file()
-            _track(reporter, "progress_begin", "book_review", book)
-            writer.revise_book(
-                book, outline, bible, ledger, threads_block=threads.summary_block()
-            )
-            _track(reporter, "progress_end", "book_review", book, measured=not resumed)
+        reporter.set_step("book_revision")
+        reporter.set_detail("Reviewing the whole book")
+        review_path = state.step_path("write", book, 0, "book_review")
+        resumed = review_path.is_file()
+        _track(reporter, "progress_begin", "book_review", book)
+        writer.revise_book(
+            book, outline, bible, ledger, threads_block=threads.summary_block()
+        )
+        _track(reporter, "progress_end", "book_review", book, measured=not resumed)
 
         reporter.set_step("book_summary")
         writer.book_summary(book, num_chapters)
@@ -590,7 +572,6 @@ def run_pipeline(
                 engine,
                 reporter=reporter,
                 run=run,
-                export=export,
                 book=book,
             )
         finally:
@@ -614,7 +595,6 @@ def _audio_phase(
     engine: TtsEngine,
     reporter: Optional[ProgressReporter] = None,
     run=None,
-    export: str = "m4b",
     book: Optional[int] = None,
     last_chapter: Optional[int] = None,
 ) -> None:
@@ -625,9 +605,7 @@ def _audio_phase(
 
     Makes ZERO LLM calls — safe to run without the writing model loaded. With
     ``book`` given, only that book is processed; without it, every book
-    is processed (legacy ``audio`` subcommand). ``export`` is a legacy
-    argument kept for compatibility: it has no effect (the combined
-    m4b/mp3 audiobook file was removed).
+    is processed (the ``audio`` subcommand).
     """
     bible_path = state.step_path("plan", 0, 0, "bible")
     if not bible_path.is_file():
@@ -727,32 +705,6 @@ def _audio_phase(
                 _track(reporter, "progress_done", "audio", book, chapter, chapter_words)
             else:
                 _track(reporter, "progress_end", "audio", book, chapter, chapter_words)
-
-
-def write_beats(
-    config: Config,
-    state: RunState,
-    llm: LLMClient,
-    beats_path: Path | str,
-    book: int = 1,
-    chapter: int = 1,
-    reporter: Optional[ProgressReporter] = None,
-) -> Path:
-    """Write a single chapter from a hand-written beats file (tuning mode)."""
-    beats = load_beats_yaml(beats_path)
-    bible_path = state.step_path("plan", 0, 0, "bible")
-    bible = _read_json(bible_path) if bible_path.is_file() else None
-    writer = Writer(config, state, llm)
-    if reporter is not None:
-        reporter.set_book(book, config.num_books)
-        reporter.set_chapter(chapter, config.chapters_per_book)
-        reporter.set_step("write_scene")
-    text = writer.write_chapter_from_beats(book, chapter, beats, bible)
-    if reporter is not None:
-        reporter.add_words(len(text.split()))
-    path = state.step_path("write", book, chapter, "chapter")
-    print(f"Wrote chapter {book:02d}.{chapter:02d} from {beats_path}: {path}")
-    return path
 
 
 def preview_voices(config: Config, state: RunState, engine: Optional[TtsEngine] = None, run=None) -> List[Path]:
@@ -912,12 +864,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     run_cmd = sub.add_parser("run", help="run the full pipeline (writing + audio)")
     run_cmd.add_argument(
-        "--export",
-        choices=("m4b", "mp3"),
-        default="m4b",
-        help="legacy: no effect (combined file removed)",
-    )
-    run_cmd.add_argument(
         "--chapters", type=int, metavar="N",
         help="trial run: plan book 1, then write (and voice) only its first N "
         "chapters; overrides trial.chapters in the config",
@@ -930,10 +876,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--full", action="store_true",
         help="ignore the config's trial section and run the whole series",
     )
-    write = sub.add_parser("write", help="write one chapter from a beats file")
-    write.add_argument("--beats", type=Path, required=True, help="beats YAML file")
-    write.add_argument("--book", type=int, default=1)
-    write.add_argument("--chapter", type=int, default=1)
     sub.add_parser("status", help="show step status")
     audio = sub.add_parser(
         "audio",
@@ -942,12 +884,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     audio.add_argument(
         "--chapters", type=int, metavar="N",
         help="voice only the first N chapters of book 1 (trial chapters)",
-    )
-    audio.add_argument(
-        "--export",
-        choices=("m4b", "mp3"),
-        default="m4b",
-        help="legacy: no effect (combined file removed)",
     )
     sub.add_parser("ping", help="ping the LLM")
     sub.add_parser(
@@ -968,18 +904,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         if args.command == "ping":
             ping(config)
-            return 0
-
-        if args.command == "write":
-            llm = LLMClient(
-                config.llm_model_path,
-                context_size=config.llm_context_size,
-                gpu_layers=config.llm_gpu_layers,
-            )
-            try:
-                write_beats(config, state, llm, args.beats, args.book, args.chapter)
-            finally:
-                _release_model(llm)
             return 0
 
         if args.command == "voices":
@@ -1012,11 +936,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if config.trial_active:
                     _audio_phase(
                         config, state, engine, reporter=reporter,
-                        export=args.export, book=1, last_chapter=config.trial_chapters,
+                        book=1, last_chapter=config.trial_chapters,
                     )
                 else:
                     _audio_phase(
-                        config, state, engine, reporter=reporter, export=args.export
+                        config, state, engine, reporter=reporter
                     )
                 reporter.finish()
             except Exception:
@@ -1052,7 +976,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if base != Path("."):
                 extra["final_root"] = base / "final"
             run_pipeline(
-                config, state, llm, engine, reporter=reporter, export=args.export, **extra
+                config, state, llm, engine, reporter=reporter, **extra
             )
         except Exception:
             if reporter is not None:

@@ -236,18 +236,6 @@ class RunState:
             del state[key]
         write_json(self.state_file, state)
 
-    def completed_steps(self) -> List[str]:
-        """All step keys recorded in state.json, sorted."""
-        return sorted(self._load_state().keys())
-
-    def next_incomplete(self, steps: List[Tuple[str, int, int, str]]) -> Optional[Tuple[str, int, int, str]]:
-        """First step in *steps* (in the given order) that is not done, else None."""
-        for step in steps:
-            phase, book, chapter, name = step
-            if not self.is_done(phase, book, chapter, name):
-                return step
-        return None
-
     # ------------------------------------------------------------------
     # Enumeration
     # ------------------------------------------------------------------
@@ -255,8 +243,8 @@ class RunState:
     def book_chapter_count(self, book: int) -> Optional[int]:
         """Chapters in *book*: from its outline when written, else the configured count.
 
-        With adaptive planning the outline decides how many chapters a book
-        has, so the outline (when it exists) is the source of truth.
+        The outline decides how many chapters a book has, so it is the source
+        of truth once it exists.
         """
         try:
             path = self.step_path("plan", book, 0, "outline")
@@ -277,8 +265,8 @@ class RunState:
     ) -> List[Tuple[str, int, int, str]]:
         """All steps of a full run in pipeline order.
 
-        *chapter_counts* maps book numbers to their chapter count (adaptive
-        planning); books not in it use ``chapters_per_book``.
+        *chapter_counts* maps book numbers to their chapter count (from
+        their outlines); books not in it use ``chapters_per_book``.
 
         Series planning first, then per book: outline, title, per-chapter
         (chapter, summary, script, ledger_ch, synth, mp3), then book

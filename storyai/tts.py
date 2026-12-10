@@ -2,23 +2,28 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import inspect
-import json
 import io
+import json
 import logging
-import gc
 import math
 import re
-import wave
 import warnings
+import wave
 from array import array
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from storyai.emotions import (
+    EMOTION_DIRECTIONS,
+    REFERENCE_TEXT,
+    normalize_emotion,
+    to_intensity,
+)
 from storyai.progress import log_event
 from storyai.state import RunState, atomic_write
-from storyai.emotions import EMOTION_DIRECTIONS, REFERENCE_TEXT, normalize_emotion, to_intensity
 from storyai.voices import TtsEngine
 
 __all__ = [

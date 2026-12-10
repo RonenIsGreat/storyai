@@ -6,7 +6,6 @@ import types
 import wave
 from pathlib import Path
 
-import pytest
 
 from storyai import main
 from storyai.emotions import EMOTION_DIRECTIONS, REFERENCE_TEXT, to_intensity, to_palette

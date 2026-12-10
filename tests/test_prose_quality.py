@@ -13,7 +13,8 @@ from storyai import metrics
 from storyai.config import Config, ConfigError
 from storyai.llm import LLMClient
 from storyai.state import RunState
-from storyai.writer import Writer, _character_mentioned
+from storyai.scene_prompt import _character_mentioned
+from storyai.writer import Writer
 
 
 BASE = {
@@ -22,8 +23,11 @@ BASE = {
     "tone": "irreverent",
     "audience": "adults",
     "num_books": 1,
-    "chapters_per_book": 2,
-    "words_per_chapter": 900,
+    "book_length": {
+        "target_words": 1800,
+        "chapters": {"min": 2, "max": 2},
+        "chapter_words": {"min": 450, "typical": 900, "max": 1800},
+    },
     "pov": "Strict first person, in Daniel Hayes's voice.",
     "llm_model_path": "C:/models/model.gguf",
     "review": {"enabled": False},
@@ -100,7 +104,7 @@ def outline():
         "number": 1,
         "title": "The Industrial Zone",
         "summary": "Daniel and Sarah enter the Industrial Zone.",
-        "beats": list(BEATS),
+        "scenes": [{"summary": beat} for beat in BEATS],
     }
 
 
@@ -227,11 +231,11 @@ def test_scene_prompt_sends_character_cards_not_tts_voice(tmp_path):
 
 def test_scene_prompt_always_includes_first_person_pov_character(tmp_path):
     writer, llm = make_writer(tmp_path)
-    entry = dict(outline(), summary="", beats=["Scavengers walk past an old door."])
+    entry = dict(outline(), summary="", scenes=[{"summary": "Scavengers walk past an old door."}])
     writer.write_chapter(1, 1, entry, bible())
     cards = llm.complete.call_args.args[0].split("CHARACTERS IN THIS SCENE\n", 1)[1]
     cards = cards.split("\n\nEARLIER CHAPTERS", 1)[0]
-    # Nobody is named in the beat, but the first-person narrator is always on.
+    # Nobody is named in the scene, but the first-person narrator is always on.
     assert "Daniel Hayes (protagonist)" in cards
     assert "Old Fen" not in cards  # "an old door" is not Old Fen
     assert "Sarah" not in cards
@@ -250,7 +254,7 @@ def test_scene_prompt_has_chapter_position_next_beat_and_hook(tmp_path):
 
 def test_scene_prompt_length_range_and_dialogue_target(tmp_path):
     prompts, _ = prompts_for(tmp_path, dialogue_share=0.4)
-    # 900 words / 3 beats = 300; range 60-130%.
+    # 900 words / 3 scenes = 300; range 60-130%.
     assert "Target length: about 300 words. Anywhere from 180 to 390 words is fine." in prompts[0]
     assert "never pad" in prompts[0]
     assert "Aim for about 40% of the words to be spoken" in prompts[0]

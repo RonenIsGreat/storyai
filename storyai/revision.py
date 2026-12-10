@@ -270,19 +270,20 @@ class RevisionMixin:
         return True
 
     # ------------------------------------------------------------------
-    # Batched scene review (separate reviewer model)
+    # Scene review, in batches per chapter
     # ------------------------------------------------------------------
 
     def _batch_review(self, ctx: Any) -> None:
         """Review, revise and label a fully drafted chapter in two batches.
 
-        With a separate reviewer model the two models cannot share the GPU,
-        so instead of switching for every scene the chapter's scenes are
-        drafted first (stage ``drafted``), then the reviewer cuts padding
-        and critiques every scene (stage ``reviewed``), then the writer
-        revises the scenes that need it and labels emotions (stage
-        ``done``). Each scene's stage is saved in its record, so a resumed
-        run continues at the right scene and batch.
+        The chapter's scenes are drafted first (stage ``drafted``), then the
+        reviewer cuts padding and critiques every scene (stage
+        ``reviewed``), then the writer revises the scenes that the checks or
+        the critique found problems in, up to ``review.max_revisions``
+        times, and labels emotions (stage ``done``). With a separate
+        reviewer model (``review_model_path``) this keeps the two models
+        from switching for every scene. Each scene's stage is saved in its
+        record, so a resumed run continues at the right scene and batch.
         """
         cfg = self.config
 
@@ -334,19 +335,25 @@ class RevisionMixin:
             review = dict(record.get("review") or {})
             card, target = ctx.cards[index], ctx.targets[index]
             present = self._present_names(ctx, card, before(index))
-            checks = self._scene_checks(record["blocks"], card, target, len(set(present)))
+            present_count = len(set(present))
+            checks = self._scene_checks(record["blocks"], card, target, present_count)
             issues = list(checks) + list(review.get("critique") or [])
             review["issues"] = issues
-            kept = False
-            if cfg.review_enabled and issues and cfg.max_revisions:
-                ctx.scene_store[str(index)] = dict(record, review=review)
-                kept = self._rewrite_scene(ctx, index, issues, "review")
+            ctx.scene_store[str(index)] = dict(record, review=review)
+            revisions = 0
+            while cfg.review_enabled and issues and revisions < cfg.max_revisions:
+                if not self._rewrite_scene(ctx, index, issues, "review"):
+                    break
+                revisions += 1
+                checks = self._scene_checks(
+                    ctx.scene_store[str(index)]["blocks"], card, target, present_count
+                )
+                issues = list(checks)  # later rounds fix what the checks still find
             record = ctx.scene_store[str(index)]
             review = dict(record.get("review") or review)
-            if kept:
-                review["revisions"] = 1
-            else:
-                review["remaining"] = checks
+            review["revisions"] = revisions
+            review["remaining"] = checks
+            if not revisions:
                 self._say(f"Labelling emotions in scene {index + 1}")
                 record = dict(record, blocks=self._label_emotions(record["blocks"]))
             review["stage"] = "done"

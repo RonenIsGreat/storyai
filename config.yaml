@@ -3,8 +3,7 @@
 # Phase 1 loads a local GGUF model with llama.cpp. Phase 2 uses Qwen3-TTS.
 #
 # Required keys: premise, genre, tone, audience, num_books, pov,
-# llm_model_path, and either `book_length` (the planner sizes each book)
-# or the fixed layout `chapters_per_book` + `words_per_chapter`.
+# llm_model_path and `book_length` (the planner sizes each book).
 # Optional: `avoid_patterns`, `tense`, `dialogue_share`,
 # `voice_sample`, `interiority`, `sampling`, `planning`, `review`, `tts`,
 # `trial`, `author`, `narrator`, `series_title`, `cover` (see README.md).

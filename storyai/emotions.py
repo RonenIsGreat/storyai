@@ -74,9 +74,6 @@ ALL_EMOTIONS: Tuple[str, ...] = tuple(EMOTION_DIRECTIONS)
 DEFAULT_EMOTIONS: Tuple[str, ...] = ALL_EMOTIONS
 DEFAULT_NARRATION_EMOTIONS: Tuple[str, ...] = ("neutral", "tense", "amused")
 
-#: Valid intensities.
-INTENSITIES: Tuple[str, ...] = ("low", "high")
-
 #: Common synonyms the labeller may answer with, mapped onto the palette.
 _SYNONYMS: Dict[str, str] = {
     "calm": "neutral",

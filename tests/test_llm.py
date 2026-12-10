@@ -1,6 +1,5 @@
 """Unit tests for the in-process LLMClient and JSON validation."""
 
-import json
 import sys
 import types
 from unittest.mock import Mock, patch

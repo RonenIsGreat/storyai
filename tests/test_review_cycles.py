@@ -63,12 +63,12 @@ def test_critique_with_an_invented_quote_does_not_reach_the_revision(tmp_path):
         {"quote": "Sarah punched the moon.", "problem": "Never happened."},
     ]}
     llm = ScriptedLLM(
-        complete=[("DRAFT TO REVISE", SCENE_PROSE), ("Write this scene:", SCENE_PROSE)],
+        complete=[("CURRENT VERSION OF THIS SCENE", SCENE_PROSE), ("Write this scene:", SCENE_PROSE)],
         complete_json=[("demanding fiction editor", critique)],
     )
     config, state = make(tmp_path, llm, review=review(llm_critique=True, max_revisions=1))
     Writer(config, state, llm).write_chapter(1, 1, scene_entry(), BIBLE)
-    revise = llm.prompts("complete", "DRAFT TO REVISE")[0]
+    revise = llm.prompts("complete", "CURRENT VERSION OF THIS SCENE")[0]
     assert '"I stepped into the warehouse.": Flat opening.' in revise
     assert "punched the moon" not in revise
     assert '"quote" must copy, word for word' in llm.prompts("json", "demanding fiction editor")[0]

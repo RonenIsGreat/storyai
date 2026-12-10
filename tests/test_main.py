@@ -13,7 +13,6 @@ import pytest
 from storyai import assemble, main
 from storyai.announce import numbers_to_words
 from storyai.config import Config
-from storyai.finalize import sanitize_title
 from storyai.progress import ProgressReporter
 from storyai.state import RunState, write_json
 from storyai.writer import Writer
@@ -28,6 +27,11 @@ def make_config(tmp_path: Path) -> Config:
         num_books=2,
         chapters_per_book=2,
         words_per_chapter=200,
+        book_target_words=400,
+        min_chapters=2,
+        max_chapters=2,
+        chapter_words_min=100,
+        chapter_words_max=400,
         pov="first person",
         llm_model_path="C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
         # Scene review and emotion labelling have their own tests.
@@ -53,20 +57,23 @@ ARC = {
 }
 OUTLINE = {
     "chapters": [
-        {
-            "number": 1,
-            "title": "First",
-            "summary": "Mara wakes.",
-            "beats": ["wakes", "fleeing", "dawn"],
-        },
-        {
-            "number": 2,
-            "title": "Second",
-            "summary": "Mara hides.",
-            "beats": ["hiding", "watching", "dusk"],
-        },
+        {"number": 1, "title": "First", "summary": "Mara wakes.", "purpose": "Opens the book.",
+         "type": "action", "target_words": 200, "end_hook": "The gate opens."},
+        {"number": 2, "title": "Second", "summary": "Mara hides.", "purpose": "Raises the stakes.",
+         "type": "breather", "target_words": 200, "end_hook": "Footsteps."},
     ]
 }
+BOOK_PLAN = {
+    "synopsis": "Mara survives the flood because she finds the gate.",
+    "acts": [{"name": n, "summary": f"{n} happens."} for n in ("Hook", "Midpoint", "Climax")],
+    "reveals": [],
+    "subplots": [],
+}
+# Three scenes per chapter, as the chapter planner would make them.
+CHAPTER_PLAN = {"scenes": [
+    {"kind": "scene", "summary": summary, "characters": ["Mara"], "target_words": 70}
+    for summary in ("Mara wakes.", "Mara flees.", "Dawn comes.")
+]}
 LEDGER = {
     "locations": ["the cellar"],
     "knowledge": ["Mara knows the gate"],
@@ -104,8 +111,14 @@ def complete_json_side_effect(prompt, *args, **kwargs):
         return BIBLE
     if "multi-book arc" in prompt:
         return ARC
-    if "chapter outline for book 1" in prompt or "chapter outline for book 2" in prompt:
+    if "Plan book" in prompt:
+        return BOOK_PLAN
+    if "Review this chapter outline" in prompt:
+        return {"issues": []}
+    if "Write the chapter outline for book" in prompt:
         return OUTLINE
+    if "Plan the scenes of chapter" in prompt:
+        return CHAPTER_PLAN
     if "Update the continuity ledger" in prompt:
         return LEDGER_DELTA
     raise AssertionError(f"unexpected complete_json prompt: {prompt[:80]!r}")
@@ -180,12 +193,16 @@ class RecordingConsole:
         self.lines.append(" ".join(str(a) for a in args))
 
 
+def _slug(title):
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+
+
 def install_finalize_stub(monkeypatch, events, metas=None):
     """Replace ``main.finalize_book`` with a non-destructive stub.
 
     Records the call in *events* and moves the book's chapter MP3s into
-    ``final_root / sanitize_title(book_title)`` like the real
-    ``storyai.finalize.finalize_book``, but never deletes the book's
+    ``final_root / <title slug>`` (a stand-in for the library folder of the
+    real ``storyai.finalize.finalize_book``), but never deletes the book's
     work tree or clears state, and tolerates MP3s that were already
     moved (idempotent reruns).
     """
@@ -199,11 +216,11 @@ def install_finalize_stub(monkeypatch, events, metas=None):
         if audio_dir.is_dir():
             mp3s = sorted(p for p in audio_dir.glob("chapter_*.mp3"))
         if mp3s:
-            final_dir = Path(final_root) / sanitize_title(book_title)
+            final_dir = Path(final_root) / _slug(book_title)
             final_dir.mkdir(parents=True, exist_ok=True)
             for mp3 in mp3s:
                 mp3.replace(final_dir / mp3.name)
-        return Path(final_root) / sanitize_title(book_title)
+        return Path(final_root) / _slug(book_title)
 
     monkeypatch.setattr(main, "finalize_book", finalize_stub)
 
@@ -315,15 +332,16 @@ def test_second_run_makes_no_new_calls(env):
 
 def test_interrupted_run_resumes_without_redoing_book_one(env):
     _run(env)
-    # Full first run (2 books x 2 chapters, 3 beats each):
-    #   LLM: 2 bible/arc + 2 outlines + 12 scenes (2x2x3 beats)
-    #        + 4 chapter summaries
-    #        + 2 book summaries + 4 ledger folds + 1 voice sample = 27
+    # Full first run (2 books x 2 chapters, 3 scenes each):
+    #   LLM: bible + arc + voice sample = 3
+    #        + per book: book plan + outline + outline review = 6
+    #        + per chapter: scene plan + 3 scenes + summary + ledger fold = 24
+    #        + 2 book summaries = 35
     #   synth: 4 (one per chapter)
-    # The exact counts asserted below (12 LLM / 2 synth) are strictly less
+    # The exact counts asserted below (16 LLM / 2 synth) are strictly less
     # than this, so the assertion would fail if book 1 were redone.
     first_run_llm_calls = llm_call_count(env["llm"])
-    assert first_run_llm_calls == 27
+    assert first_run_llm_calls == 35
     assert env["engine"].synthesize_chapter.call_count == 4
 
     llm = env["llm"]
@@ -354,9 +372,9 @@ def test_interrupted_run_resumes_without_redoing_book_one(env):
 
     _run(env)
 
-    # Book 2 only: 1 outline + 6 scenes + 2 summaries + 1 book summary
-    # + 2 ledger folds = 12 LLM calls; 2 synth calls.
-    assert llm_call_count(env["llm"]) == 12
+    # Book 2 only: book plan + outline + review + 2 x (scene plan + 3 scenes
+    # + summary + ledger fold) + book summary = 16 LLM calls; 2 synth calls.
+    assert llm_call_count(env["llm"]) == 16
     assert env["engine"].synthesize_chapter.call_count == 2
 
     prompts = [c.args[0] for c in env["llm"].mock_calls if c.args]
@@ -401,38 +419,6 @@ def test_audio_phase_makes_zero_llm_calls(env):
 def test_audio_phase_requires_bible(env):
     with pytest.raises(RuntimeError, match="bible.json missing"):
         main._audio_phase(env["config"], env["state"], env["engine"])
-
-
-def test_audio_phase_export_is_legacy_no_op(env):
-    # export is a legacy argument kept for compatibility: it has no effect
-    # (the combined m4b/mp3 audiobook file was removed). Running the phase
-    # with export="mp3" still produces only the per-chapter MP3s — no
-    # combined book_XX.mp3, no m4b.
-    _run(env)
-    main._audio_phase(
-        env["config"],
-        env["state"],
-        env["engine"],
-        run=fake_ffmpeg_run,
-        export="mp3",
-    )
-    final_root = env["root"].parent / "final"
-    for slug in ("the-dying-city", "the-gate"):
-        for chapter in ("01", "02"):
-            assert (final_root / slug / f"chapter_{chapter}.mp3").is_file()
-    assert not list(env["root"].rglob("book_*.mp3"))
-    assert not list(env["root"].rglob("*.m4b"))
-
-
-def test_write_beats_creates_chapter(env, tmp_path):
-    beats = tmp_path / "beats.yaml"
-    beats.write_text("- beat one\n- beat two\n- beat three\n", encoding="utf-8")
-    path = main.write_beats(
-        env["config"], env["state"], env["llm"], beats, book=1, chapter=1
-    )
-    assert path == env["state"].step_path("write", 1, 1, "chapter")
-    assert path.is_file()
-    assert path.read_text(encoding="utf-8").strip() != ""
 
 
 def test_show_status_prints_count_line(env, capsys):
@@ -504,54 +490,6 @@ def test_main_ping_subcommand_returns_0(tmp_path, monkeypatch):
     fake_client.complete.assert_called_once_with("Say hello")
 
 
-def test_main_write_subcommand_returns_0(tmp_path, monkeypatch):
-    config = make_config(tmp_path)
-    cfg_path = tmp_path / "config.yaml"
-    config.dump(cfg_path)
-    beats_path = tmp_path / "beats.yaml"
-    beats_path.write_text("- beat one\n- beat two\n- beat three\n", encoding="utf-8")
-    llm_factory = MagicMock()
-    engine_factory = MagicMock()
-    monkeypatch.setattr(main, "LLMClient", llm_factory)
-    monkeypatch.setattr(main, "create_engine", engine_factory)
-    monkeypatch.setattr(main, "_open_dashboard", lambda _url: None)
-    write_beats = MagicMock()
-    monkeypatch.setattr(main, "write_beats", write_beats)
-    old_cwd = os.getcwd()
-    os.chdir(tmp_path)
-    try:
-        rc = main.main(
-            [
-                "--config",
-                str(cfg_path),
-                "write",
-                "--beats",
-                str(beats_path),
-                "--book",
-                "2",
-                "--chapter",
-                "1",
-            ]
-        )
-    finally:
-        os.chdir(old_cwd)
-    assert rc == 0
-    llm_factory.assert_called_once_with(
-        config.llm_model_path,
-        context_size=config.llm_context_size,
-        gpu_layers=config.llm_gpu_layers,
-    )
-    write_beats.assert_called_once()
-    args, kwargs = write_beats.call_args
-    # main() reloads the config from disk, so compare by value, not identity.
-    assert args[0] == config
-    assert isinstance(args[1], RunState)
-    assert args[2] is llm_factory.return_value
-    assert args[3] == beats_path
-    assert args[4] == 2
-    assert args[5] == 1
-
-
 def test_main_audio_subcommand_returns_0(tmp_path, monkeypatch):
     config = make_config(tmp_path)
     cfg_path = tmp_path / "config.yaml"
@@ -564,7 +502,7 @@ def test_main_audio_subcommand_returns_0(tmp_path, monkeypatch):
     old_cwd = os.getcwd()
     os.chdir(tmp_path)
     try:
-        rc = main.main(["--config", str(cfg_path), "audio", "--export", "mp3"])
+        rc = main.main(["--config", str(cfg_path), "audio"])
     finally:
         os.chdir(old_cwd)
     assert rc == 0
@@ -575,7 +513,6 @@ def test_main_audio_subcommand_returns_0(tmp_path, monkeypatch):
     assert args[0] == config
     assert isinstance(args[1], RunState)
     assert args[2] is engine_factory.return_value
-    assert kwargs["export"] == "mp3"
     assert isinstance(kwargs["reporter"], ProgressReporter)
 
 
@@ -592,7 +529,7 @@ def test_main_run_subcommand_returns_0(tmp_path, monkeypatch):
     old_cwd = os.getcwd()
     os.chdir(tmp_path)
     try:
-        rc = main.main(["--config", str(cfg_path), "run", "--export", "m4b"])
+        rc = main.main(["--config", str(cfg_path), "run"])
     finally:
         os.chdir(old_cwd)
     assert rc == 0
@@ -609,7 +546,6 @@ def test_main_run_subcommand_returns_0(tmp_path, monkeypatch):
     assert isinstance(args[1], RunState)
     assert args[2] is llm_factory.return_value
     assert args[3] is engine_factory.return_value
-    assert kwargs["export"] == "m4b"
     assert isinstance(kwargs["reporter"], ProgressReporter)
 
 

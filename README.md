@@ -15,7 +15,7 @@ run-state file, so **resume = re-scan of completed artifacts**.
      prompt) → arc plan
      (`arc.json`: per book goal, climax, change, clues revealed and
      questions kept open).
-   - **Book** (with `book_length` set): book plan (`book_plan.json`:
+   - **Book**: book plan (`book_plan.json`:
      synopsis, act structure, reveals, subplots) → outline draft
      (`outline_draft.json`) → an editor pass critiques it and a revision
      fixes what it found (`outline.json`). The planner picks the number of
@@ -26,22 +26,22 @@ run-state file, so **resume = re-scan of completed artifacts**.
      remaining targets run more than `tolerance` over the budget, the
      remaining chapters' targets are scaled down. They are never raised:
      a chapter may end under target rather than pad (`outline.json`
-     itself is not rewritten). Without `book_length`
-     the fixed layout (`chapters_per_book` × `words_per_chapter`) is used.
-     Then the book title (`title.json`).
+     itself is not rewritten). Then the book title (`title.json`).
    - **Chapter**, one at a time so each uses what really happened so far:
      scene cards (`chapters/chapter_NN.plan.json`: scene or sequel, goal,
      opposition, turn, characters, interiority, length, ending) →
-     each scene drafted as **plain prose** with an inline speaker marker
+     every scene drafted as **plain prose** with an inline speaker marker
      before every spoken line (`[Sarah] "Move," she said.`) → markers parsed
      in code into speaker-tagged blocks (unmarked lines: the prose's own
      dialogue tags, then a small labelling call, then the narrator) →
-     scene review (`avoid_patterns`, dialogue share, runs of thought
-     sentences, repeated feelings, phrases repeated within the scene or
-     from earlier chapters, length, plus an editor whose every issue must
-     quote the draft) and at most `review.max_revisions` revisions → a cut
-     pass that deletes padding sentences an editor names → an
-     emotion and intensity for every line → chapter Markdown and TTS
+     then, for all the chapter's scenes together, a cut pass that deletes
+     padding sentences an editor names and an editor whose every issue
+     must quote the draft → each scene's checks (`avoid_patterns`,
+     dialogue share, runs of thought sentences, repeated feelings, phrases
+     repeated within the scene or from earlier chapters, length) plus the
+     editor's issues → at most `review.max_revisions` rewrites of the
+     scenes that need one → an emotion and intensity for every line →
+     chapter Markdown and TTS
      script (`scripts/chapter_NN.script.json`) rendered from the same
      blocks (`chapters/chapter_NN.blocks.json`, which also keeps each
      scene's marked-up prose and review notes) → the **chapter review
@@ -131,7 +131,7 @@ output/
     book_01_summary.md      # kept by finalize: the next book is planned from it
     book_01_ledger.json     # kept by finalize: the next book starts from it
   book_01/
-    book_plan.json    # synopsis + acts (adaptive planning)
+    book_plan.json    # synopsis + acts
     outline_draft.json
     outline.json      # per-book outline (reviewed)
     title.json        # LLM-generated book title, cover scene and blurb
@@ -297,9 +297,7 @@ Edit `config.yaml`:
 | `narrator`         | *(optional)* narrator name (default `StoryAI`) |
 | `series_title`     | *(optional)* series name; left out, the planner names the series (or book 1's title is used) |
 | `cover`            | *(optional)* `enabled` (true), `style` (`ai` or `text`), `model` (SDXL base), `steps` (30): see *Covers* |
-| `book_length`      | Adaptive planning: `target_words` per book, `per_book` overrides, `chapters: {min, max}`, `chapter_words: {min, typical, max}`, `tolerance` (0.10: how far a book may run from its budget; chapter counts must fit it, and a book running over it gets shorter later chapters) |
-| `chapters_per_book`| Fixed layout only (no `book_length`): chapters per book |
-| `words_per_chapter`| Fixed layout only: target words per chapter |
+| `book_length`      | Book size (required): `target_words` per book, `per_book` overrides, `chapters: {min, max}`, `chapter_words: {min, typical, max}`, `tolerance` (0.10: how far a book may run from its budget; chapter counts must fit it, and a book running over it gets shorter later chapters) |
 | `pov`              | Point of view                              |
 | `llm_model_path`   | Local GGUF model file                      |
 | `llm_context_size` | Model context window (default `12288`)     |
@@ -393,9 +391,7 @@ pip install diffusers accelerate
 ```
 
 `requirements.txt` is the dependency floor and selects the llama.cpp CUDA
-12.5 wheel. A hash-pinned `requirements.lock.txt` is planned but does not
-exist yet; once it does, install with
-`pip install --require-hashes -r requirements.lock.txt`.
+12.5 wheel.
 
 ### Check the GPU, the model and the install
 
@@ -452,20 +448,10 @@ Subcommands:
   - `--no-audio` — trial run: stop after writing.
   - `--full` — ignore the config's `trial` section and run the whole
     series.
-  - `--export {m4b,mp3}` — legacy, no effect (the combined audiobook
-    file was removed; the chapter MP3s in `final/<Author>/<Series>/Book N - <Title>/`
-    are the final product).
-- `write` — write one chapter from a beats file.
-  - `--beats PATH` — beats YAML file (required).
-  - `--book N` — book number (default: 1).
-  - `--chapter N` — chapter number (default: 1).
 - `status` — show step status (done/pending per pipeline step).
 - `audio` — run only the audio phase (no LLM calls). With a `trial`
   section it voices the trial chapters of book 1.
   - `--chapters N` — voice only the first N chapters of book 1.
-  - `--export {m4b,mp3}` — legacy, no effect (the combined audiobook
-    file was removed; the chapter MP3s in `final/<Author>/<Series>/Book N - <Title>/`
-    are the final product).
 - `ping` — send a trivial prompt to the LLM and print the reply.
 - `voices` — render each character's clip for every emotion into
   `output/series/voices/preview/<character>.mp3` (optional listening check;

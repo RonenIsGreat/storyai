@@ -39,8 +39,11 @@ BASE = {
     "tone": "irreverent",
     "audience": "adults",
     "num_books": 3,
-    "chapters_per_book": 2,
-    "words_per_chapter": 3000,
+    "book_length": {
+        "target_words": 6000,
+        "chapters": {"min": 2, "max": 2},
+        "chapter_words": {"min": 1500, "typical": 3000, "max": 6000},
+    },
     "pov": "first person",
     "llm_model_path": "C:/AI/Models/model.gguf",
 }

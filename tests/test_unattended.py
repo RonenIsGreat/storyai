@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import urllib.request
 import zipfile
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -21,7 +20,7 @@ from storyai.preflight import preflight
 from storyai.progress import log_event
 from storyai.report import book_report, parse_log, report_markdown, run_health
 from storyai.state import RunState, write_json
-from storyai.writer import _apply_ledger_delta
+from storyai.ledger import _apply_ledger_delta
 
 from tests.test_writer import make_config, make_writer
 

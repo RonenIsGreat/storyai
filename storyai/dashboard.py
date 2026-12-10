@@ -7,7 +7,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Optional
 
-
 _PAGE = r"""<!doctype html>
 <html lang="en">
 <head>

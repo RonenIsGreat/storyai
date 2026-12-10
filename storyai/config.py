@@ -3,8 +3,8 @@
 Loads ``config.yaml`` (PyYAML) into a frozen :class:`Config` dataclass and
 validates the values:
 
-- ``num_books`` / ``chapters_per_book`` / ``words_per_chapter`` must be
-  positive integers;
+- ``num_books`` must be a positive integer and ``book_length`` sets each
+  book's size;
 - ``llm_model_path`` must name a local GGUF model; the optional
   ``review_model_path`` names a second GGUF that reviews, critiques and
   scores the writer's work (``review_context_size`` / ``review_gpu_layers``
@@ -17,9 +17,9 @@ defaults to an empty tuple. ``tense`` (default ``"past tense"``),
 ``sampling`` (``temperature`` / ``min_p`` / ``repeat_penalty`` for scene
 drafting) are optional too.
 
-Optional sections (nested in YAML, stored flat on the dataclass):
+Sections (nested in YAML, stored flat on the dataclass):
 
-- ``book_length`` switches on **adaptive planning**: the planner picks the
+- ``book_length`` (required): the planner picks the
   number of chapters (``chapters.min``..``chapters.max``) and each chapter's
   length (``chapter_words.min``..``max``) so a book adds up to
   ``target_words`` (``per_book`` overrides per book number). ``tolerance``
@@ -27,9 +27,9 @@ Optional sections (nested in YAML, stored flat on the dataclass):
   the chapter counts the planner may pick (:func:`chapter_count_range`)
   and, while writing, how far a book may run over its budget before the
   remaining chapters' targets are scaled down (they are never raised).
-  ``chapters_per_book`` / ``words_per_chapter`` are then
-  optional and derived (``chapters.max`` / ``chapter_words.typical``).
-  Without ``book_length`` the fixed legacy layout is used.
+  ``chapters_per_book`` / ``words_per_chapter`` on :class:`Config` are
+  derived from it (``chapters.max`` / ``chapter_words.typical``), for
+  range checks and estimates; they are not config keys.
 - ``planning.outline_review``: critique-and-revise the book outline.
 - ``review``: per-scene checks and revision (``enabled``, ``max_revisions``,
   ``llm_critique``, ``min_scene_dialogue``, ``filter_max_per_1k``,
@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -75,13 +75,12 @@ REQUIRED_KEYS = (
     "tone",
     "audience",
     "num_books",
-    "chapters_per_book",
-    "words_per_chapter",
+    "book_length",
     "pov",
     "llm_model_path",
 )
-#: Required keys that ``book_length`` replaces (adaptive planning).
-_LEGACY_LENGTH_KEYS = ("chapters_per_book", "words_per_chapter")
+#: Keys of the removed fixed chapter layout (``book_length`` replaced them).
+_REMOVED_LENGTH_KEYS = ("chapters_per_book", "words_per_chapter")
 
 #: Defaults for the optional ``review`` section.
 DEFAULT_REVIEW: Dict[str, Any] = {
@@ -210,7 +209,7 @@ class Config:
     # trial run: only the first N chapters of book 1 (0 = off)
     trial_chapters: int = 0
     trial_audio: bool = True
-    # book_length (adaptive planning); book_target_words == 0 = fixed layout.
+    # book_length (always set by load)
     book_target_words: int = 0
     book_words_overrides: Tuple[Tuple[int, int], ...] = ()
     min_chapters: int = 0
@@ -273,18 +272,19 @@ class Config:
                 "StoryAI uses Qwen3-TTS"
             )
 
-        length = _parse_book_length(raw.get("book_length"))
-        required = [
-            key for key in REQUIRED_KEYS
-            if not (length is not None and key in _LEGACY_LENGTH_KEYS)
-        ]
-        missing = [key for key in required if key not in raw]
+        removed = [key for key in _REMOVED_LENGTH_KEYS if key in raw]
+        if removed:
+            raise ConfigError(
+                f"config key(s) {', '.join(removed)} are no longer used: set the "
+                "book size with book_length (target_words, chapters, chapter_words)"
+            )
+        missing = [key for key in REQUIRED_KEYS if key not in raw]
         if missing:
             raise ConfigError(f"missing required config key(s): {', '.join(missing)}")
-        if length is not None:
-            raw = dict(raw)
-            raw["chapters_per_book"] = length["max_chapters"]
-            raw["words_per_chapter"] = length["typical"]
+        length = _parse_book_length(raw["book_length"])
+        raw = dict(raw)
+        raw["chapters_per_book"] = length["max_chapters"]
+        raw["words_per_chapter"] = length["typical"]
 
         for key in (
             "premise", "genre", "tone", "audience", "pov", "llm_model_path"
@@ -461,17 +461,15 @@ class Config:
         if tts["low_intensity"] not in ("emotion", "neutral"):
             raise ConfigError("tts.low_intensity must be 'emotion' or 'neutral'")
 
-        length_fields: Dict[str, Any] = {}
-        if length is not None:
-            length_fields = {
-                "book_target_words": length["target_words"],
-                "book_words_overrides": length["per_book"],
-                "min_chapters": length["min_chapters"],
-                "max_chapters": length["max_chapters"],
-                "chapter_words_min": length["min"],
-                "chapter_words_max": length["max"],
-                "length_tolerance": length["tolerance"],
-            }
+        length_fields: Dict[str, Any] = {
+            "book_target_words": length["target_words"],
+            "book_words_overrides": length["per_book"],
+            "min_chapters": length["min_chapters"],
+            "max_chapters": length["max_chapters"],
+            "chapter_words_min": length["min"],
+            "chapter_words_max": length["max"],
+            "length_tolerance": length["tolerance"],
+        }
 
         return cls(
             premise=raw["premise"],
@@ -562,22 +560,15 @@ class Config:
         """True when ``trial.chapters`` limits the run to book 1's first chapters."""
         return self.trial_chapters > 0
 
-    @property
-    def adaptive_planning(self) -> bool:
-        """True when ``book_length`` is set: the planner sizes each book."""
-        return self.book_target_words > 0
-
     def chapter_count_range(self, book: int) -> Tuple[int, int]:
-        """Chapter counts that can fit *book*'s word budget (adaptive planning)."""
+        """Chapter counts that can fit *book*'s word budget."""
         return chapter_count_range(
             self.target_words_for_book(book), self.min_chapters, self.max_chapters,
             self.chapter_words_min, self.chapter_words_max, self.length_tolerance,
         )
 
     def target_words_for_book(self, book: int) -> int:
-        """Word budget for *book* (adaptive planning), else the fixed total."""
-        if not self.adaptive_planning:
-            return self.chapters_per_book * self.words_per_chapter
+        """Word budget for *book*."""
         return dict(self.book_words_overrides).get(book, self.book_target_words)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -621,18 +612,19 @@ class Config:
             "length_tolerance",
         )
         length = {key: data.pop(key) for key in length_keys}
-        if self.adaptive_planning:
-            data["book_length"] = {
-                "target_words": length["book_target_words"],
-                "per_book": {book: words for book, words in self.book_words_overrides},
-                "chapters": {"min": length["min_chapters"], "max": length["max_chapters"]},
-                "chapter_words": {
-                    "min": length["chapter_words_min"],
-                    "typical": self.words_per_chapter,
-                    "max": length["chapter_words_max"],
-                },
-                "tolerance": length["length_tolerance"],
-            }
+        data.pop("chapters_per_book")
+        data.pop("words_per_chapter")
+        data["book_length"] = {
+            "target_words": length["book_target_words"],
+            "per_book": {book: words for book, words in self.book_words_overrides},
+            "chapters": {"min": length["min_chapters"], "max": length["max_chapters"]},
+            "chapter_words": {
+                "min": length["chapter_words_min"],
+                "typical": self.words_per_chapter,
+                "max": length["chapter_words_max"],
+            },
+            "tolerance": length["length_tolerance"],
+        }
         data["planning"] = {
             "outline_review": data.pop("outline_review"),
             "related_scenes": data.pop("related_scenes"),
@@ -678,9 +670,7 @@ class Config:
 
     @property
     def total_chapters(self) -> int:
-        """Total (or, with adaptive planning, estimated) chapters in the series."""
-        if not self.adaptive_planning:
-            return self.num_books * self.chapters_per_book
+        """Estimated chapters in the series (the outlines decide the real count)."""
         return sum(
             max(self.min_chapters, min(self.max_chapters, round(
                 self.target_words_for_book(book) / self.words_per_chapter
@@ -833,10 +823,8 @@ def chapter_count_range(
     return low, high
 
 
-def _parse_book_length(value: Any) -> Optional[Dict[str, Any]]:
-    """Validate the optional ``book_length`` section (adaptive planning)."""
-    if value is None:
-        return None
+def _parse_book_length(value: Any) -> Dict[str, Any]:
+    """Validate the ``book_length`` section."""
     if not isinstance(value, dict):
         raise ConfigError("config key 'book_length' must be a mapping")
     allowed = {"target_words", "per_book", "chapters", "chapter_words", "tolerance"}

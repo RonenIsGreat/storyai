@@ -16,7 +16,8 @@ from storyai.planner import (
 )
 from storyai.progress import ProgressReporter
 from storyai.state import RunState, write_json
-from storyai.writer import LEDGER_KEYS, Writer, _apply_ledger_delta
+from storyai.ledger import LEDGER_KEYS, _apply_ledger_delta
+from storyai.writer import Writer
 
 
 # ---------------------------------------------------------------------------
@@ -125,9 +126,8 @@ SCENE_PROSE = (
 # ---------------------------------------------------------------------------
 
 
-def test_book_length_switches_on_adaptive_planning(tmp_path):
+def test_book_length_sets_the_book_size(tmp_path):
     config = Config.load(write_config(tmp_path))
-    assert config.adaptive_planning
     assert config.chapters_per_book == 4  # chapters.max, for range checks
     assert config.words_per_chapter == 1000  # chapter_words.typical
     assert config.min_chapters == 2 and config.max_chapters == 4
@@ -140,18 +140,14 @@ def test_book_length_switches_on_adaptive_planning(tmp_path):
     assert Config.load(out) == config
 
 
-def test_legacy_config_is_not_adaptive(tmp_path):
-    config = Config.load(write_config(
-        tmp_path, book_length=None, chapters_per_book=3, words_per_chapter=900
-    ))
-    assert not config.adaptive_planning
-    assert config.target_words_for_book(1) == 2700
-    assert config.total_chapters == 6
-
-
-def test_legacy_config_still_requires_counts(tmp_path):
-    with pytest.raises(ConfigError, match="chapters_per_book"):
+def test_book_length_is_required(tmp_path):
+    with pytest.raises(ConfigError, match="book_length"):
         Config.load(write_config(tmp_path, book_length=None))
+
+
+def test_removed_fixed_layout_keys_are_rejected(tmp_path):
+    with pytest.raises(ConfigError, match="chapters_per_book.*book_length"):
+        Config.load(write_config(tmp_path, chapters_per_book=3, words_per_chapter=900))
 
 
 @pytest.mark.parametrize(
@@ -489,7 +485,7 @@ LONG_SCENE = SCENE_PROSE + "\n\n" + " ".join(
 def test_review_revises_a_scene_that_fails_checks(tmp_path):
     bad = "I felt bad. I felt cold. I felt tired. Suddenly I felt sick. " * 12
     llm = ScriptedLLM(complete=[
-        ("DRAFT TO REVISE", LONG_SCENE),
+        ("CURRENT VERSION OF THIS SCENE", LONG_SCENE),
         ("Write this scene:", [bad, SCENE_PROSE]),
     ])
     config, state = make(
@@ -510,7 +506,7 @@ def test_review_revises_a_scene_that_fails_checks(tmp_path):
     assert len(review["remaining"]) < len(review["issues"])
     assert not any("banned" in issue or "filter" in issue for issue in review["remaining"])
     assert store["0"]["prose"] == LONG_SCENE
-    revise = llm.prompts("complete", "DRAFT TO REVISE")[0]
+    revise = llm.prompts("complete", "CURRENT VERSION OF THIS SCENE")[0]
     assert "Remove these banned phrases and any variant of them: suddenly" in revise
 
 
@@ -518,7 +514,7 @@ def test_review_keeps_the_draft_when_revision_is_worse(tmp_path):
     okay = SCENE_PROSE + " Suddenly it rained."
     worse = "Suddenly I felt odd. I felt bad. I felt cold. I felt sad. " * 12
     llm = ScriptedLLM(complete=[
-        ("DRAFT TO REVISE", worse),
+        ("CURRENT VERSION OF THIS SCENE", worse),
         ("Write this scene:", okay),
     ])
     config, state = make(
@@ -535,13 +531,13 @@ def test_review_keeps_the_draft_when_revision_is_worse(tmp_path):
 
 def test_llm_critique_issues_trigger_revision(tmp_path):
     llm = ScriptedLLM(
-        complete=[("DRAFT TO REVISE", SCENE_PROSE), ("Write this scene:", SCENE_PROSE)],
+        complete=[("CURRENT VERSION OF THIS SCENE", SCENE_PROSE), ("Write this scene:", SCENE_PROSE)],
         complete_json=[("demanding fiction editor", {"issues": ["Sarah never pushes back."]})],
     )
     config, state = make(tmp_path, llm, review={"enabled": True, "cut_pass": False, "chapter_min_score": 0, "continuity_audit": False, "llm_critique": True})
     writer = Writer(config, state, llm)
     writer.write_chapter(1, 1, scene_entry(), BIBLE)
-    revise = llm.prompts("complete", "DRAFT TO REVISE")
+    revise = llm.prompts("complete", "CURRENT VERSION OF THIS SCENE")
     assert revise and "Sarah never pushes back." in revise[0]
 
 

@@ -13,8 +13,11 @@ VALID = {
     "tone": "atmospheric",
     "audience": "adult readers",
     "num_books": 3,
-    "chapters_per_book": 24,
-    "words_per_chapter": 3000,
+    "book_length": {
+        "target_words": 72000,
+        "chapters": {"min": 24, "max": 24},
+        "chapter_words": {"min": 1500, "typical": 3000, "max": 6000},
+    },
     "pov": "third person limited",
     "llm_model_path": "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
 }
@@ -87,7 +90,7 @@ def test_missing_required_key_rejected(tmp_path):
         Config.load(write_config(tmp_path, data))
 
 
-@pytest.mark.parametrize("key", ["num_books", "chapters_per_book", "words_per_chapter"])
+@pytest.mark.parametrize("key", ["num_books"])
 @pytest.mark.parametrize("value", [0, -1, "three", 2.5, True])
 def test_non_positive_counts_rejected(tmp_path, key, value):
     data = dict(VALID, **{key: value})

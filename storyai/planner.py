@@ -18,23 +18,17 @@ Steps:
 2. :meth:`Planner.series_arc` -> ``output/series/arc.json``:
    a list of ``{book, goal, climax, change}``, one paragraph each,
    exactly ``config.num_books`` entries.
-3. :meth:`Planner.book_outline` -> ``output/book_XX/outline.json``:
-   ``{chapters: [{number, title, summary, beats: [3-5 strings]}]}`` with
-   exactly ``config.chapters_per_book`` chapters.
-4. :meth:`Planner.book_title` -> ``output/book_XX/title.json``:
-   ``{"title": <short spoken title>}``, the title the narrator speaks at
-   the start of the book.
-
-Adaptive planning (config ``book_length``) replaces step 3 with:
-
-- :meth:`Planner.book_plan` -> ``book_XX/book_plan.json``: synopsis, act
-  structure, reveals and subplots.
-- :meth:`Planner.adaptive_outline` -> ``book_XX/outline_draft.json`` then
-  ``book_XX/outline.json``: the planner picks the chapter count
-  (``chapters.min..max``) and each chapter's purpose, type, length and end
-  hook; an editor critique and a revision follow when
-  ``planning.outline_review`` is on; lengths are fitted to the book's word
-  budget in code (:func:`normalize_targets`).
+3. :meth:`Planner.book_plan` -> ``book_XX/book_plan.json``: synopsis, act
+   structure, reveals and subplots.
+4. :meth:`Planner.adaptive_outline` -> ``book_XX/outline_draft.json`` then
+   ``book_XX/outline.json``: the planner picks the chapter count
+   (``book_length.chapters.min..max``) and each chapter's purpose, type,
+   length and end hook; an editor critique and a revision follow when
+   ``planning.outline_review`` is on; lengths are fitted to the book's word
+   budget in code (:func:`normalize_targets`).
+5. :meth:`Planner.book_title` -> ``output/book_XX/title.json``: the title
+   the narrator speaks at the start of the book, the cover scene and the
+   blurb.
 
 Planning prompts use :func:`compact_bible` (no TTS voice text) to keep
 them small.
@@ -45,11 +39,11 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-from storyai.config import Config
+from storyai import metrics as prose_metrics
 from storyai.budget import ledger_text
+from storyai.config import Config
 from storyai.llm import LLMClient, LLMError, validate_schema
 from storyai.progress import log_event
-from storyai import metrics as prose_metrics
 from storyai.state import RunState, atomic_write, write_json
 
 #: Length range for the generated narration voice sample, in words.
@@ -59,7 +53,6 @@ __all__ = [
     "Planner",
     "validate_bible",
     "validate_arc",
-    "validate_outline",
     "validate_title",
     "validate_book_plan",
     "validate_adaptive_outline",
@@ -156,54 +149,6 @@ def validate_arc(obj: Any, num_books: int) -> None:
                     raise ValueError(
                         f"books[{index}].setups[{number}] must be an object with a non-empty 'setup'"
                     )
-
-
-def _is_valid_chapter_number(value: Any) -> bool:
-    """True for chapter numbers: positive ints or non-empty digit strings."""
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, int):
-        return value >= 1
-    if isinstance(value, str):
-        return value.strip().isdigit()
-    return False
-
-
-def validate_outline(obj: Any, chapters_per_book: int) -> None:
-    """Validate an outline payload: exactly *chapters_per_book* chapters.
-
-    Each chapter needs a valid ``number``, non-empty ``title`` and
-    ``summary``, and ``beats`` as a list of 3 to 5 non-empty strings.
-    """
-    validate_schema(
-        obj,
-        {
-            "chapters": {
-                "type": list,
-                "min_length": chapters_per_book,
-                "max_length": chapters_per_book,
-            }
-        },
-    )
-    for index, chapter in enumerate(obj["chapters"]):
-        if not isinstance(chapter, dict):
-            raise ValueError(f"chapters[{index}] must be an object")
-        if not _is_valid_chapter_number(chapter.get("number")):
-            raise ValueError(f"chapters[{index}] missing valid 'number'")
-        for key in ("title", "summary"):
-            value = chapter.get(key)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"chapters[{index}] missing non-empty {key!r}")
-        beats = chapter.get("beats")
-        if not isinstance(beats, list) or not 3 <= len(beats) <= 5:
-            count = len(beats) if isinstance(beats, list) else 0
-            raise ValueError(f"chapters[{index}] must have 3 to 5 beats, got {count}")
-        for beat_index, beat in enumerate(beats):
-            if not isinstance(beat, str) or not beat.strip():
-                raise ValueError(
-                    f"chapters[{index}].beats[{beat_index}] "
-                    "must be a non-empty string"
-                )
 
 
 def validate_title(obj: Any) -> None:
@@ -618,80 +563,6 @@ The books must build on each other: each book's change sets up the next book's g
     # Step 3: per-book outline
     # ------------------------------------------------------------------
 
-    def book_outline(
-        self,
-        book_num: int,
-        arc_entry: Dict[str, str],
-        prior_book_summary: Optional[str] = None,
-        final_ledger: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """Create (or re-read) the outline for book *book_num*.
-
-        *prior_book_summary* (the previous book's summary) and
-        *final_ledger* (locked continuity facts) are embedded in the prompt
-        when provided, so books 2+ stay consistent with what came before.
-        Returns the outline dict ``{chapters: [...]}``.
-        """
-        if self.state.is_done("plan", book_num, 0, "outline"):
-            return self._read_artifact("plan", book_num, 0, "outline")
-
-        chapters_per_book = self.config.chapters_per_book
-        prompt = (
-            f"Write the chapter outline for book {book_num} of {self.config.num_books}.\n\n"
-            + self._series_context()
-            + f"""
-
-Arc entry for this book:
-Goal: {arc_entry.get('goal', '')}
-Climax: {arc_entry.get('climax', '')}
-Change: {arc_entry.get('change', '')}
-"""
-        )
-        bible = self._load_bible()
-        if bible is not None:
-            prompt += (
-                "\nSeries bible (keep characters and world consistent):\n"
-                + json.dumps(bible, indent=2, ensure_ascii=False)
-            )
-        if prior_book_summary:
-            prompt += (
-                "\nPrevious book summary (this book must continue from exactly here):\n"
-                + prior_book_summary
-            )
-        if final_ledger:
-            prompt += (
-                "\nFinal ledger (continuity facts locked in from earlier books - "
-                "do not contradict them):\n"
-                + ledger_text(final_ledger, _CONTINUITY_CHARS)
-            )
-        prompt += f"""
-
-Respond with a JSON object:
-{{"chapters": [exactly {chapters_per_book} chapter objects]}}
-Each chapter object MUST have:
-- "number": the chapter number (integer, starting at 1)
-- "title": a short chapter title
-- "summary": one paragraph of what happens in the chapter
-- "beats": 3 to 5 concrete, specific beats for the chapter. Each beat says who does what, where, and what goes wrong or changes; every beat is a scene-level action with a consequence. No vague filler like "tensions rise"."""
-
-        # A 24-chapter outline needs ~4.5k tokens; the default 2048 cap
-        # truncates the response mid-JSON. 6144 fits the model's 8192-token
-        # context next to the ~1.7k-token prompt, with headroom for the
-        # retry-feedback prompt.
-        outline = self.llm.complete_json(
-            prompt,
-            system=_PLANNER_SYSTEM,
-            schema_validator=lambda obj: validate_outline(obj, chapters_per_book),
-            max_tokens=6144,
-            **self._plan_sampling(),
-        )
-        self._finish_step("plan", book_num, 0, "outline", outline)
-        return outline
-
-    # ------------------------------------------------------------------
-    # Step 4: per-book spoken title
-    # ------------------------------------------------------------------
-
     def book_title(
         self,
         book_num: int,
@@ -755,7 +626,7 @@ It will be spoken aloud by the narrator, so it must sound good out loud.
         return title
 
     # ------------------------------------------------------------------
-    # Adaptive planning (config ``book_length``)
+    # Book plan and outline (sized by config ``book_length``)
     # ------------------------------------------------------------------
 
     def _arc_block(self, arc_entry: Dict[str, Any], book_num: Optional[int] = None) -> str:

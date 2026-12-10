@@ -1,48 +1,35 @@
-"""Unit tests for storyai.finalize (sanitize_title, finalize_book).
+"""Unit tests for storyai.finalize.finalize_book (generic behaviour).
 
 All filesystem activity happens under ``tmp_path``: the output tree is
-``tmp_path/output`` and the final root is ``tmp_path/final``. No real
-ffmpeg is involved — the chapter MP3s are dummy files.
+``tmp_path/output`` and the library is ``tmp_path/final``. No real ffmpeg is
+involved: the chapter MP3s are dummy files and tagging is a plain copy. The
+library layout, tags and metadata are covered in ``test_audiobookshelf.py``.
 """
 
 import json
+import shutil
 
 import pytest
 
 from storyai.assemble import AssemblyError
-from storyai.finalize import finalize_book, sanitize_title
+from storyai.finalize import BookMeta, archive_path, finalize_book
 from storyai.state import RunState
 
 BOOK_TITLE = "The Long Road Home"
-SLUG = "the-long-road-home"
+AUTHOR = "Ronen Rossin"
+MP3S = ["01 - Chapter 1.mp3", "02 - Chapter 2.mp3", "03 - Chapter 3.mp3"]
 
 
-# ---------------------------------------------------------------------------
-# sanitize_title
-# ---------------------------------------------------------------------------
+def copy_tag(src, dst, tags, cover=None):
+    shutil.copyfile(src, dst)
+    return dst
 
 
-def test_sanitize_title_basic():
-    assert sanitize_title("The Long Road Home") == "the-long-road-home"
-
-
-def test_sanitize_title_collapses_non_alphanumerics():
-    # Punctuation runs collapse into a single '-'; digits survive.
-    assert sanitize_title("A Song! For You & Me (2nd ed.)") == "a-song-for-you-me-2nd-ed"
-
-
-def test_sanitize_title_strips_edge_dashes():
-    assert sanitize_title("  --Hello, World--  ") == "hello-world"
-
-
-def test_sanitize_title_caps_at_60_chars():
-    assert len(sanitize_title("x" * 100)) == 60
-    assert sanitize_title("x" * 100) == "x" * 60
-
-
-def test_sanitize_title_falls_back_to_book_when_empty():
-    for title in ("", "---", "!!!", "  "):
-        assert sanitize_title(title) == "book"
+def finalize(state, tmp_path, title=BOOK_TITLE):
+    return finalize_book(
+        state, 1, title, final_root=tmp_path / "final",
+        meta=BookMeta(title=title, author=AUTHOR), tagger=copy_tag,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -75,27 +62,27 @@ def mark_audio_steps_done(state: RunState, book: int = 1) -> None:
     state.mark_done("write", book, 0, "ledger")
 
 
+def library_files(final_dir):
+    return sorted(p.name for p in final_dir.iterdir() if p.suffix == ".mp3")
+
+
 def test_finalize_book_moves_mp3s_and_cleans_up(tmp_path):
     state = make_state(tmp_path)
     make_book_tree(state)
     mark_audio_steps_done(state)
 
-    final_dir = finalize_book(state, 1, BOOK_TITLE, final_root=tmp_path / "final")
+    final_dir = finalize(state, tmp_path)
 
-    # MP3s live under final/<slug>/ with their original names.
-    assert final_dir == tmp_path / "final" / SLUG
-    assert sorted(p.name for p in final_dir.iterdir()) == [
-        "chapter_01.mp3",
-        "chapter_02.mp3",
-        "chapter_03.mp3",
-    ]
-    # The work tree is gone (mp3s moved out, leftovers deleted).
+    assert final_dir == tmp_path / "final" / AUTHOR / BOOK_TITLE
+    assert library_files(final_dir) == MP3S
+    assert (final_dir / "metadata.opf").is_file()
+    # The work tree is archived, then gone.
+    assert archive_path(state, 1).is_file()
     assert not (state.root / "book_01").exists()
 
     # state.json: no book-1 keys left EXCEPT the series-level receipt key.
     recorded = json.loads(state.state_file.read_text(encoding="utf-8"))
     assert set(recorded) == {"audio:1:0:finalized"}
-    assert isinstance(recorded["audio:1:0:finalized"], str)
 
     # The receipt lives at series level and lists the 3 chapters.
     receipt_path = state.step_path("audio", 1, 0, "finalized")
@@ -105,8 +92,6 @@ def test_finalize_book_moves_mp3s_and_cleans_up(tmp_path):
     assert receipt["chapters"] == 3
     assert receipt["book_title"] == BOOK_TITLE
     assert isinstance(receipt["finalized_at"], str)
-
-    # The receipt is a done step (artifact + state key).
     assert state.is_done("audio", 1, 0, "finalized")
 
 
@@ -115,18 +100,15 @@ def test_finalize_book_idempotent_second_call_returns_same_path(tmp_path):
     make_book_tree(state)
     mark_audio_steps_done(state)
 
-    first = finalize_book(state, 1, BOOK_TITLE, final_root=tmp_path / "final")
+    first = finalize(state, tmp_path)
     mp3_bytes = {p.name: p.read_bytes() for p in first.iterdir()}
 
     # Simulate a rerun on a fresh RunState object (resume from disk).
-    state2 = make_state(tmp_path)
-    second = finalize_book(state2, 1, BOOK_TITLE, final_root=tmp_path / "final")
+    second = finalize(make_state(tmp_path), tmp_path)
 
     # Fast path: same path, nothing re-moved or duplicated.
     assert second == first
-    assert sorted(p.name for p in second.iterdir()) == sorted(mp3_bytes)
-    assert all(p.read_bytes() == mp3_bytes[p.name] for p in second.iterdir())
-    # Exactly one receipt, still the only book-1 key in state.json.
+    assert {p.name: p.read_bytes() for p in second.iterdir()} == mp3_bytes
     recorded = json.loads(state.state_file.read_text(encoding="utf-8"))
     assert set(recorded) == {"audio:1:0:finalized"}
 
@@ -137,7 +119,7 @@ def test_finalize_book_missing_chapter_raises_before_any_move(tmp_path):
     (state.step_path("audio", 1, 2, "mp3")).unlink()
 
     with pytest.raises(AssemblyError) as excinfo:
-        finalize_book(state, 1, BOOK_TITLE, final_root=tmp_path / "final")
+        finalize(state, tmp_path)
 
     # Names the missing file; nothing was moved or cleaned up.
     assert "chapter_02.mp3" in str(excinfo.value)
@@ -154,7 +136,7 @@ def test_finalize_book_missing_all_chapters_lists_them(tmp_path):
     (state.root / "book_01" / "audio").mkdir(parents=True)
 
     with pytest.raises(AssemblyError) as excinfo:
-        finalize_book(state, 1, BOOK_TITLE, final_root=tmp_path / "final")
+        finalize(state, tmp_path)
 
     for name in ("chapter_01.mp3", "chapter_02.mp3", "chapter_03.mp3"):
         assert name in str(excinfo.value)
@@ -164,32 +146,27 @@ def test_finalize_book_collision_appends_suffix(tmp_path):
     state = make_state(tmp_path)
     make_book_tree(state)
     mark_audio_steps_done(state)
-    # Pre-existing directory with the same slug.
-    existing = tmp_path / "final" / SLUG
+    # A folder of the same name already exists in the library.
+    existing = tmp_path / "final" / AUTHOR / BOOK_TITLE
     existing.mkdir(parents=True)
     (existing / "old.mp3").write_bytes(b"old")
 
-    final_dir = finalize_book(state, 1, BOOK_TITLE, final_root=tmp_path / "final")
+    final_dir = finalize(state, tmp_path)
 
-    assert final_dir == tmp_path / "final" / f"{SLUG}-2"
-    assert sorted(p.name for p in final_dir.iterdir()) == [
-        "chapter_01.mp3",
-        "chapter_02.mp3",
-        "chapter_03.mp3",
-    ]
-    # The pre-existing directory is untouched.
+    assert final_dir == tmp_path / "final" / AUTHOR / f"{BOOK_TITLE} (2)"
+    assert library_files(final_dir) == MP3S
+    # The pre-existing folder is untouched; the receipt points at the new one.
     assert (existing / "old.mp3").read_bytes() == b"old"
-    # The receipt points at the suffixed dir.
     receipt = json.loads(state.step_path("audio", 1, 0, "finalized").read_text(encoding="utf-8"))
     assert receipt["final"] == str(final_dir)
 
 
-def test_finalize_book_slug_fallback_for_blank_title(tmp_path):
+def test_finalize_book_name_fallback_for_blank_title(tmp_path):
     state = make_state(tmp_path)
     make_book_tree(state)
 
-    final_dir = finalize_book(state, 1, "!!!", final_root=tmp_path / "final")
+    final_dir = finalize(state, tmp_path, title="???")
 
-    assert final_dir == tmp_path / "final" / "book"
+    assert final_dir == tmp_path / "final" / AUTHOR / "Book"
     receipt = json.loads(state.step_path("audio", 1, 0, "finalized").read_text(encoding="utf-8"))
-    assert receipt["book_title"] == "!!!"
+    assert receipt["book_title"] == "???"

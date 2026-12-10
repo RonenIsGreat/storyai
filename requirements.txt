@@ -5,16 +5,6 @@
 # Qwen3-TTS uses the `qwen-tts` package.
 # ffmpeg is used via subprocess (ffmpeg-python is NOT required); make sure
 # an ffmpeg binary is on PATH for the audio assembly step.
-#
-# Lockfile (hash-pinned): requirements.lock.txt, generated with
-#   pip-compile --generate-hashes -o requirements.lock.txt requirements.txt
-# and verified by scripts/check_lockfile.py (exit 0 = every direct
-# dependency is ==-pinned and hashed, requests absent, every lock line
-# pinned and hashed). Install from the lock with
-#   pip install --require-hashes -r requirements.lock.txt
-# NOTE: Regenerate the lock when all Qwen3-TTS dependencies resolve in the
-# target Python environment, then run scripts/check_lockfile.py.
-# Re-run scripts/check_lockfile.py after regenerating.
 --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu125
 --only-binary=llama-cpp-python
 llama-cpp-python>=0.3.25

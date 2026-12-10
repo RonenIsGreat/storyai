@@ -4,7 +4,7 @@ The LLM is mocked at the ``complete`` / ``complete_json`` level (a plain
 ``Mock`` with pre-configured return values) so prompt content, artifact
 persistence, resume and the full-book run can be checked without a real
 endpoint. The T4 integration test uses a real :class:`Planner` with the same
-mocked LLM to prove book 1's ledger feeds book 2's outline prompt.
+mocked LLM to prove book 1's ledger feeds book 2's book plan prompt.
 """
 
 import json
@@ -14,11 +14,13 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+import storyai.ledger
 import storyai.writer
 from storyai.config import Config
-from storyai.planner import Planner, validate_outline
+from storyai.planner import Planner
 from storyai.state import RunState, write_json
-from storyai.writer import Writer, load_beats_yaml
+from storyai.writer import Writer
+from tests.test_adaptive_pipeline import BOOK_PLAN
 
 
 # ---------------------------------------------------------------------------
@@ -29,7 +31,7 @@ from storyai.writer import Writer, load_beats_yaml
 def make_config(tmp_path, words_per_chapter=900) -> Config:
     """Small test config (2 books, 3 chapters each, 900 words/chapter).
 
-    900 // 3 beats = 300 words per scene for a 3-beat chapter.
+    900 // 3 scenes = 300 words per scene for a 3-scene chapter.
     """
     data = {
         "premise": "A lighthouse keeper discovers the light holds back something old.",
@@ -37,8 +39,15 @@ def make_config(tmp_path, words_per_chapter=900) -> Config:
         "tone": "atmospheric",
         "audience": "adult readers",
         "num_books": 2,
-        "chapters_per_book": 3,
-        "words_per_chapter": words_per_chapter,
+        "book_length": {
+            "target_words": 3 * words_per_chapter,
+            "chapters": {"min": 3, "max": 3},
+            "chapter_words": {
+                "min": words_per_chapter // 2,
+                "typical": words_per_chapter,
+                "max": words_per_chapter * 2,
+            },
+        },
         "pov": "third person limited",
         "llm_model_path": "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
         "avoid_phrases": ["suddenly", "secretly"],
@@ -110,7 +119,7 @@ def valid_bible():
 
 
 def beats3():
-    """Three beats: beat 1 names only Mara; beat 2 names only Old Fen."""
+    """Three scene summaries: scene 1 names only Mara; scene 2 only Old Fen."""
     return [
         "Mara climbs the lamp tower and trims the dying wick.",
         "Old Fen arrives with oil and a warning about the Long Dark.",
@@ -123,7 +132,7 @@ def outline_entry(beats):
         "number": 1,
         "title": "The Dying Light",
         "summary": "Mara keeps the light burning through the first night.",
-        "beats": list(beats),
+        "scenes": [{"summary": beat} for beat in beats],
     }
 
 
@@ -173,28 +182,10 @@ def ledger_delta(add=None, remove=None):
     return {
         operation: {
             key: list(source.get(key, []))
-            for key in storyai.writer.LEDGER_KEYS
+            for key in storyai.ledger.LEDGER_KEYS
         }
         for operation, source in (("add", add), ("remove", remove))
     }
-
-
-def valid_outline(chapters_per_book=3):
-    chapters = []
-    for number in range(1, chapters_per_book + 1):
-        chapters.append(
-            {
-                "number": number,
-                "title": f"Chapter {number}",
-                "summary": f"Things happen in chapter {number}.",
-                "beats": [
-                    f"Mara climbs the lamp tower in chapter {number}.",
-                    f"The wick drowns and the light gutters (chapter {number}).",
-                    f"Old Fen arrives with oil and a warning (chapter {number}).",
-                ],
-            }
-        )
-    return {"chapters": chapters}
 
 
 def valid_arc(num_books=2):
@@ -408,7 +399,7 @@ def test_mid_chapter_nonempty_file_without_sidecar_raises(tmp_path):
     writer, state = make_writer(tmp_path, llm)
 
     chapter_path = state.step_path("write", 1, 1, "chapter")
-    sidecar_path = chapter_path.parent / (chapter_path.stem + ".scenes.json")
+    chapter_path.parent / (chapter_path.stem + ".scenes.json")
     chapter_path.parent.mkdir(parents=True, exist_ok=True)
     chapter_path.write_text("some partial text", encoding="utf-8")
 
@@ -973,8 +964,8 @@ def test_full_mocked_book_writes_all_artifacts(tmp_path):
     assert llm.complete.call_count == 13
 
 
-def test_full_mocked_book_ledger_feeds_next_book_outline(tmp_path):
-    # T4 integration: book 1's final ledger is embedded in book 2's outline prompt.
+def test_full_mocked_book_ledger_feeds_next_book_plan(tmp_path):
+    # T4 integration: book 1's final ledger is embedded in book 2's plan prompt.
     llm = Mock()
     llm.complete.side_effect = [
         scene_json(f"SCENE {c} TEXT {s}") for c in range(1, 4) for s in range(1, 4)
@@ -984,79 +975,29 @@ def test_full_mocked_book_ledger_feeds_next_book_outline(tmp_path):
 
     _, ledger, book_summary_text = run_full_book(writer, state, llm)
 
-    # Fresh LLM mock for the planner so the outline prompt is isolated.
+    # Fresh LLM mock for the planner so the plan prompt is isolated.
     planner_llm = Mock()
-    planner_llm.complete_json.return_value = valid_outline(3)
+    planner_llm.complete_json.return_value = BOOK_PLAN
     planner = Planner(writer.config, state, planner_llm)
 
-    outline = planner.book_outline(
+    plan = planner.book_plan(
         2,
         valid_arc()[1],
         prior_book_summary=book_summary_text,
         final_ledger=ledger,
     )
 
-    assert outline == valid_outline(3)
+    assert plan == BOOK_PLAN
     prompt = planner_llm.complete_json.call_args.args[0]
     # Distinctive strings from book 1's ledger and its summary are embedded.
     assert "Veth Harbor" in prompt
     assert "The iron key" in prompt
     assert "BOOK SUMMARY TEXT" in prompt
-    assert state.is_done("plan", 2, 0, "outline")
+    assert state.is_done("plan", 2, 0, "book_plan")
 
 
 # ---------------------------------------------------------------------------
-# Milestone-2 tuning mode
-# ---------------------------------------------------------------------------
-
-
-def test_write_chapter_from_beats_uses_hand_written_beats(tmp_path):
-    llm = Mock()
-    llm.complete.side_effect = [scene_json("TUNING SCENE 1"), scene_json("TUNING SCENE 2"), scene_json("TUNING SCENE 3")]
-    writer, state = make_writer(tmp_path, llm)
-
-    text = writer.write_chapter_from_beats(
-        1, 1, ["beat one", "beat two", "beat three"], valid_bible()
-    )
-
-    assert llm.complete.call_count == 3
-    assert text == "TUNING SCENE 1\n\nTUNING SCENE 2\n\nTUNING SCENE 3"
-    assert state.is_done("write", 1, 1, "chapter")
-    # The beats appear verbatim in the prompts.
-    prompt1 = llm.complete.call_args_list[0].args[0]
-    assert "Write this scene:\nbeat one" in prompt1
-
-
-def test_load_beats_yaml_valid_and_invalid(tmp_path):
-    good = tmp_path / "beats.yaml"
-    good.write_text(
-        yaml.safe_dump(["Mara climbs the tower.", "Old Fen arrives."]),
-        encoding="utf-8",
-    )
-    assert load_beats_yaml(good) == ["Mara climbs the tower.", "Old Fen arrives."]
-
-    not_a_list = tmp_path / "not_a_list.yaml"
-    not_a_list.write_text("just: a mapping\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="YAML list"):
-        load_beats_yaml(not_a_list)
-
-    empty_entry = tmp_path / "empty_entry.yaml"
-    empty_entry.write_text(yaml.safe_dump(["ok beat", "   "]), encoding="utf-8")
-    with pytest.raises(ValueError, match="non-empty string"):
-        load_beats_yaml(empty_entry)
-
-    non_string = tmp_path / "non_string.yaml"
-    non_string.write_text(yaml.safe_dump(["ok beat", 42]), encoding="utf-8")
-    with pytest.raises(ValueError, match="non-empty string"):
-        load_beats_yaml(non_string)
-
-    missing = tmp_path / "missing.yaml"
-    with pytest.raises(ValueError, match="not found"):
-        load_beats_yaml(missing)
-
-
-# ---------------------------------------------------------------------------
-# Phase-2 verification (T-VF-005, T-VF-006, T-VF-015, T-VF-016)
+# Crash recovery
 # ---------------------------------------------------------------------------
 
 
@@ -1157,16 +1098,16 @@ def test_update_ledger_corrupt_prior_ledger_fails_loudly(tmp_path):
     assert not state_b.is_done("write", 1, 0, "ledger")
 
 
-def test_write_chapter_empty_beats_raises_value_error(tmp_path):
-    """T-VF-015: the beats guard fires before any LLM call or state change."""
+def test_write_chapter_empty_scenes_raises_value_error(tmp_path):
+    """T-VF-015: the scene-card guard fires before any LLM call or state change."""
     llm = Mock()
     writer, state = make_writer(tmp_path, llm)
 
-    with pytest.raises(ValueError, match="non-empty 'beats' list"):
-        writer.write_chapter(1, 1, {"beats": []}, valid_bible())
+    with pytest.raises(ValueError, match="non-empty 'scenes' list"):
+        writer.write_chapter(1, 1, {"scenes": []}, valid_bible())
 
-    # Beats missing entirely: same guard, same error.
-    with pytest.raises(ValueError, match="non-empty 'beats' list"):
+    # Scenes missing entirely: same guard, same error.
+    with pytest.raises(ValueError, match="non-empty 'scenes' list"):
         writer.write_chapter(1, 1, {}, valid_bible())
 
     # The guard fires before any LLM work and before the step is marked done.
@@ -1176,7 +1117,7 @@ def test_write_chapter_empty_beats_raises_value_error(tmp_path):
 
 def test_validate_ledger_non_dict_payload_raises():
     """T-VF-016: _validate_ledger rejects non-dict payloads and non-list values."""
-    from storyai.writer import _validate_ledger
+    from storyai.ledger import _validate_ledger
 
     with pytest.raises(ValueError, match="expected a JSON object"):
         _validate_ledger([1, 2])

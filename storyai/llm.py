@@ -13,8 +13,8 @@ be imported and tested without the native runtime installed.
 
 from __future__ import annotations
 
-import inspect
 import gc
+import inspect
 import json
 import math
 import re

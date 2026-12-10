@@ -22,7 +22,8 @@ from storyai.planner import Planner, validate_arc
 from storyai.progress import ProgressReporter, log_event
 from storyai.state import RunState, write_json
 from storyai.tts import PARAGRAPH_PAUSE_MS, SAMPLE_RATE, _apply_gain, _segment_gain_db
-from storyai.writer import Writer, _apply_ledger_delta, _validate_ledger
+from storyai.ledger import _apply_ledger_delta, _validate_ledger
+from storyai.writer import Writer
 from tests.test_adaptive_pipeline import (
     BIBLE, BOOK_PLAN, CHAPTER_PLAN, ScriptedLLM, make, outline_of, scene_entry, write_config,
 )

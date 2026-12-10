@@ -17,8 +17,11 @@ def make_config(tmp_path) -> Config:
         "tone": "atmospheric",
         "audience": "adult readers",
         "num_books": 1,
-        "chapters_per_book": 3,
-        "words_per_chapter": 900,
+        "book_length": {
+            "target_words": 2700,
+            "chapters": {"min": 3, "max": 3},
+            "chapter_words": {"min": 450, "typical": 900, "max": 1800},
+        },
         "pov": "third person limited",
         "llm_model_path": "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf",
     }
