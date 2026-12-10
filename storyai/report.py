@@ -94,9 +94,27 @@ def _issue_text(event: Dict[str, Any]) -> str:
     return (", ".join(where) + ": " if where else "") + event["message"]
 
 
+#: Logged at every start (see :func:`storyai.main.run_preflight`).
+RUN_START = "run_start"
+
+
+def _current_events(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """*events* without start markers, and without start-of-run warnings
+    from before the latest start (they described an earlier start)."""
+    starts = [i for i, e in enumerate(events) if e["event"] == RUN_START]
+    latest = starts[-1] if starts else -1
+    return [
+        e for i, e in enumerate(events)
+        if e["event"] != RUN_START and (e["event"] != "preflight" or i > latest)
+    ]
+
+
 def run_health(root: Path | str, recent: int = 8) -> Dict[str, Any]:
-    """Counts per event type and book, and the newest issues (dashboard)."""
-    events = parse_log(root)
+    """Counts per event type and book, and the newest issues (dashboard).
+
+    Start-of-run warnings count only for the latest start.
+    """
+    events = _current_events(parse_log(root))
     books = sorted({e["book"] for e in events if e.get("book")})
     rows: Dict[str, Dict[str, Any]] = {}
     for event in events:

@@ -55,7 +55,7 @@ from .llm import LLMClient, ModelPool, RoleLLM
 from .planner import Planner, rebalance_targets
 from .preflight import preflight
 from .progress import ProgressReporter, log_event
-from .report import book_report, report_markdown, run_health
+from .report import RUN_START, book_report, report_markdown, run_health
 from .state import RunState, atomic_write, write_json
 from .threads import ThreadBook
 from .tts import (
@@ -823,6 +823,7 @@ def run_preflight(config: Config, state: RunState, *, writing: bool, audio: bool
     stop it now, before anything is written.
     """
     result = preflight(config, state.root, writing=writing, audio=audio)
+    log_event(state.root, RUN_START, "trial" if config.trial_active else "full run")
     for warning in result.warnings:
         print(f"warning: {warning}")
         log_event(state.root, "preflight", f"warning: {warning}")

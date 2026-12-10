@@ -307,6 +307,38 @@ def test_run_report_and_health(tmp_path):
     assert "trimmed" not in text  # book 2's event is not in book 1's report
 
 
+def test_health_shows_only_the_latest_starts_warnings(tmp_path):
+    root = tmp_path / "output"
+    log_event(root, "run_start", "trial")
+    log_event(root, "preflight", "warning: trial is on")
+    log_event(root, "fallback", "ledger not updated", 1, 1)
+    log_event(root, "run_start", "full run")
+    log_event(root, "preflight", "warning: low disk space")
+
+    health = run_health(root)
+
+    texts = [item["text"] for item in health["recent"]]
+    assert "warning: low disk space" in texts
+    assert "warning: trial is on" not in texts
+    assert any("ledger not updated" in t for t in texts)
+    assert {row["event"] for row in health["rows"]} == {"preflight", "fallback"}
+    assert health["issues"] == 2
+
+
+# The real function: conftest replaces main.run_preflight with a no-op.
+from storyai.main import run_preflight as _real_run_preflight  # noqa: E402
+
+
+def test_run_preflight_logs_a_start_marker(tmp_path, monkeypatch):
+    import storyai.main as main
+    from storyai.preflight import PreflightResult
+
+    monkeypatch.setattr(main, "preflight", lambda *a, **k: PreflightResult([], []))
+    config, state = _written_book(tmp_path)
+    _real_run_preflight(config, state, writing=True, audio=False)
+    assert [e["event"] for e in parse_log(state.root)] == ["run_start"]
+
+
 def test_dashboard_serves_health(tmp_path):
     dashboard = ProgressDashboard(port=0)
     dashboard.set_health_provider(lambda: {"rows": [{"event": "fallback"}], "issues": 1})
