@@ -194,7 +194,7 @@ review:
   cross_chapter_repeats: true  # flag 4-word phrases already used in earlier chapters
   cut_pass: true            # after review, cut padding sentences an editor names
   cut_max_share: 0.15       # at most this share of a scene's words
-  chapter_min_score: 6      # chapter score (1-10) below which the weakest scene is redrafted (0 = off)
+  chapter_min_score: 4      # chapter score (1-10) below which the weakest scene is redrafted (0 = off); the 12B scores its own chapters 4-5, so 6 redrafted every chapter
   chapter_redrafts: 2       # most redrafts per chapter
   continuity_audit: true    # check each chapter against the ledger and fix contradictions
   book_revision: true       # whole-book editor pass before audio
@@ -207,6 +207,11 @@ avoid_patterns:
   heart_hammered: {pattern: '\b(heart|pulse)\b[^.!?]{0,20}\b(hammer|pound|thunder|rac)', max_per_1k: 0.3}
   it_wasnt_it_was: {pattern: '\bit wasn[''’]t\b[^.!?]{0,80}[.!?]\s+it was\b', max_per_1k: 0.3}
   couldnt_help: {pattern: '\bcouldn[''’]t help but\b', max_per_1k: 0.3}
+# Fixed names: listed in every scene prompt and chapter plan; a scene that
+# uses a `never` word is sent back for revision.
+canon:
+  - {name: Janitor, never: [Custodian], about: "Daniel's class"}
+  - {name: Paladin, never: [Paragon], about: "Marcus Thorne's class"}
 # Every line gets an emotion and intensity; each character gets a reference
 # clip per emotion that is checked to still sound like them.
 tts:
@@ -226,3 +231,5 @@ llm_model_path: "C:/AI/Models/gemma-4-12B-it-Q6_K.gguf"
 # review_model_path: "C:/AI/Models/Mistral-Small-3.2-24B-Instruct-2506-IQ4_XS.gguf"
 llm_context_size: 12288
 llm_gpu_layers: -1
+# Flash attention: less GPU memory for the context, often faster.
+llm_flash_attn: true
