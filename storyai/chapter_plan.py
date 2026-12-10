@@ -17,6 +17,7 @@ from storyai.dialogue_parse import (
     CastIndex,
 )
 from storyai.llm import LLMError
+from storyai.metrics import canon_text
 from storyai.progress import log_event
 from storyai.scene_prompt import _INTERIORITY, _first_person_protagonist
 from storyai.state import write_json
@@ -52,6 +53,22 @@ def _thread_ids(value: Any) -> List[str]:
             match = match.upper()
             if match not in found:
                 found.append(match)
+    return found
+
+
+_DEAD = re.compile(r"\b(dead|deceased|killed|died)\b", re.IGNORECASE)
+
+
+def dead_characters(ledger: Optional[Dict[str, Any]]) -> List[str]:
+    """Names the continuity ledger marks as dead (``condition`` or ``where``)."""
+    found: List[str] = []
+    characters = (ledger or {}).get("characters") if isinstance(ledger, dict) else None
+    for entry in characters if isinstance(characters, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            continue
+        state = " ".join(str(entry.get(key, "")) for key in ("condition", "where"))
+        if _DEAD.search(state) and entry["name"] not in found:
+            found.append(entry["name"])
     return found
 
 
@@ -120,6 +137,24 @@ class ChapterPlanMixin:
         # prompt and its output fit the model's context.
         min_scenes = max(1 if target < 1200 else 2, -(-target // _MAX_SCENE_WORDS))
         max_scenes = max(min_scenes, min(6, round(target / 600)))
+        characters_list = bible.get("characters", []) if isinstance(bible, dict) else []
+        plan_cast = CastIndex.from_characters(
+            characters_list if isinstance(characters_list, list) else [], narration_speaker
+        )
+        dead = [plan_cast.resolve(name) or name for name in dead_characters(ledger)]
+
+        def _check_no_dead(obj: Any) -> None:
+            """A scene card may not bring a dead character back."""
+            for index, card in enumerate(obj["scenes"]):
+                names = card.get("characters") if isinstance(card.get("characters"), list) else []
+                for name in names:
+                    who = plan_cast.resolve(str(name)) or str(name)
+                    if who in dead:
+                        raise ValueError(
+                            f"scenes[{index}] lists {who}, who is dead; leave them out "
+                            "of 'characters' (others may still talk about them)"
+                        )
+
         interiority_rule = _INTERIORITY_RULES.get(
             self.config.interiority, _INTERIORITY_RULES["medium"]
         )
@@ -141,6 +176,14 @@ class ChapterPlanMixin:
         build = lambda budget: head + (  # noqa: E731 - rebuilt per ledger budget
 
             "\nCast:\n" + compact_cast(bible)
+            + (
+                "\n\nFixed names, always exactly these words: " + canon_text(self.config)
+                if canon_text(self.config) else ""
+            )
+            + (
+                "\n\nDead (they never appear alive again; others may mention them): "
+                + ", ".join(dead) if dead else ""
+            )
             + "\n\nThis chapter (from the outline):\n" + json.dumps(entry, ensure_ascii=False)
             + (
                 "\n\nNext chapter (set it up, don't play it out):\n"
@@ -170,7 +213,7 @@ Each scene object MUST have:
 - "target_words": this scene's length; the scenes add up to about {target} words
 - "ends_with": the line of action or tension the scene ends on
 - "advances" and "resolves": lists of thread IDs (like "T3") from the open threads below that this scene moves forward or settles; empty lists if none
-Scenes connect by cause and effect. In at least one scene {pov} makes a choice or takes an action that changes what happens; {pov} is never only pushed around. A character's name is used only after {pov} learns it (in the scene where that happens, say how). Don't reuse jokes or situations from the ledger. Don't resolve open threads early unless this chapter's summary does or the thread list says it must be resolved now."""
+Scenes connect by cause and effect. A named character dies only if this chapter's outline entry says so, and then that scene's "turn" says it plainly. In at least one scene {pov} makes a choice or takes an action that changes what happens; {pov} is never only pushed around. A character's name is used only after {pov} learns it (in the scene where that happens, say how). Don't reuse jokes or situations from the ledger. Don't resolve open threads early unless this chapter's summary does or the thread list says it must be resolved now."""
             + ("\n\nOpen threads and set-ups (IDs):\n" + threads_block if threads_block else "")
         )
         prompt = fit_prompt(self.llm, build, 2048, budgets=(12000, 8000, 5000, 2500, 1200))
@@ -178,6 +221,7 @@ Scenes connect by cause and effect. In at least one scene {pov} makes a choice o
 
         def validate(obj: Any) -> None:
             _validate_chapter_plan(obj, max_scenes)
+            _check_no_dead(obj)
             if required:
                 named = set()
                 for card in obj["scenes"]:
@@ -212,7 +256,9 @@ Scenes connect by cause and effect. In at least one scene {pov} makes a choice o
             )
             payload = self.llm.complete_json(
                 build(1200),
-                schema_validator=lambda obj: _validate_chapter_plan(obj, max_scenes),
+                schema_validator=lambda obj: (
+                    _validate_chapter_plan(obj, max_scenes), _check_no_dead(obj)
+                ),
                 max_tokens=2048,
                 temperature=self.config.plan_temperature,
                 min_p=self.config.plan_min_p,

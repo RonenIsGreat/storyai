@@ -754,6 +754,7 @@ def make_models(config: Config) -> tuple:
         config.llm_model_path,
         context_size=config.llm_context_size,
         gpu_layers=config.llm_gpu_layers,
+        flash_attn=config.llm_flash_attn,
     )
     if not config.has_reviewer:
         return writer, None
@@ -761,6 +762,7 @@ def make_models(config: Config) -> tuple:
         config.review_model_path,
         context_size=config.reviewer_context_size,
         gpu_layers=config.reviewer_gpu_layers,
+        flash_attn=config.llm_flash_attn,
     )
     pool = ModelPool({"writer": writer, "reviewer": reviewer})
     return RoleLLM(pool, "writer"), RoleLLM(pool, "reviewer")
@@ -772,6 +774,7 @@ def ping(config: Config) -> str:
         config.llm_model_path,
         context_size=config.llm_context_size,
         gpu_layers=config.llm_gpu_layers,
+        flash_attn=config.llm_flash_attn,
     )
     try:
         reply = llm.complete("Say hello")
@@ -783,6 +786,7 @@ def ping(config: Config) -> str:
             config.review_model_path,
             context_size=config.reviewer_context_size,
             gpu_layers=config.reviewer_gpu_layers,
+            flash_attn=config.llm_flash_attn,
         )
         try:
             print(f"Reviewer: {reviewer.complete('Say hello')}")

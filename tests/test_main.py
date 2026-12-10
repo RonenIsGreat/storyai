@@ -486,6 +486,7 @@ def test_main_ping_subcommand_returns_0(tmp_path, monkeypatch):
         config.llm_model_path,
         context_size=config.llm_context_size,
         gpu_layers=config.llm_gpu_layers,
+        flash_attn=config.llm_flash_attn,
     )
     fake_client.complete.assert_called_once_with("Say hello")
 
@@ -537,6 +538,7 @@ def test_main_run_subcommand_returns_0(tmp_path, monkeypatch):
         config.llm_model_path,
         context_size=config.llm_context_size,
         gpu_layers=config.llm_gpu_layers,
+        flash_attn=config.llm_flash_attn,
     )
     engine_factory.assert_called_once_with(config)
     run_pipeline.assert_called_once()

@@ -36,6 +36,10 @@ Sections (nested in YAML, stored flat on the dataclass):
   ``simile_max_per_1k``, ``thought_run_max``, ``feeling_repeat_max``,
   ``cross_chapter_repeats``).
 - ``avoid_patterns``: extra review checks, ``name: {pattern, max_per_1k}``.
+- ``canon``: fixed names, ``[{name, never: [...], about}]``: every scene
+  prompt lists them and a scene that uses a ``never`` word is revised.
+- ``llm_flash_attn``: load the model(s) with flash attention (less GPU
+  memory for the context, often faster).
 - ``voice_sample`` (narration example for every scene prompt: generated
   once per series when absent or ``auto``, your own text, or ``off``) and
   ``interiority`` (``light`` / ``medium`` / ``heavy``).
@@ -179,6 +183,7 @@ class Config:
     llm_model_path: str
     llm_context_size: int = 12288
     llm_gpu_layers: int = -1
+    llm_flash_attn: bool = False
     # optional second model for critiques, cuts, audits and scores ("" = off)
     review_model_path: str = ""
     review_context_size: Optional[int] = None
@@ -198,6 +203,8 @@ class Config:
     interiority: str = ""
     # avoid_patterns: (name, regex, max per 1,000 words), checked in review
     avoid_patterns: Tuple[Tuple[str, str, float], ...] = ()
+    # canon: (name, words never to use instead, what it names)
+    canon: Tuple[Tuple[str, Tuple[str, ...], str], ...] = ()
     # finished audiobooks (Audiobookshelf layout and tags)
     author: str = "StoryAI"
     narrator: str = "StoryAI"
@@ -358,6 +365,11 @@ class Config:
                 f"integer, got {review_gpu_layers!r}"
             )
 
+        llm_flash_attn = raw.get("llm_flash_attn", False)
+        if not isinstance(llm_flash_attn, bool):
+            raise ConfigError("config key 'llm_flash_attn' must be true or false")
+        canon = _parse_canon(raw.get("canon"))
+
         avoid_phrases = raw.get("avoid_phrases", [])
         if avoid_phrases is None:
             avoid_phrases = []
@@ -483,6 +495,8 @@ class Config:
             llm_model_path=llm_model_path,
             llm_context_size=llm_context_size,
             llm_gpu_layers=llm_gpu_layers,
+            llm_flash_attn=llm_flash_attn,
+            canon=canon,
             review_model_path=review_model_path.strip(),
             review_context_size=review_context_size,
             review_gpu_layers=review_gpu_layers,
@@ -774,6 +788,35 @@ def _sampling_group(value: Any, label: str, defaults: Dict[str, float]) -> Dict[
             )
         merged[key] = float(raw_value)
     return merged
+
+
+def _parse_canon(value: Any) -> Tuple[Tuple[str, Tuple[str, ...], str], ...]:
+    """``canon``: a list of ``{name, never: [...], about}`` (never/about optional)."""
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ConfigError("config key 'canon' must be a list of {name, never, about}")
+    entries = []
+    for index, item in enumerate(value):
+        if isinstance(item, str):
+            item = {"name": item}
+        if not isinstance(item, dict):
+            raise ConfigError(f"canon[{index}] must be a {{name, never, about}} mapping")
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"canon[{index}] needs a non-empty 'name'")
+        never = item.get("never") or []
+        if isinstance(never, str):
+            never = [never]
+        if not isinstance(never, list) or not all(
+            isinstance(word, str) and word.strip() for word in never
+        ):
+            raise ConfigError(f"canon[{index}].never must be a list of words")
+        about = item.get("about") or ""
+        if not isinstance(about, str):
+            raise ConfigError(f"canon[{index}].about must be text")
+        entries.append((name.strip(), tuple(w.strip() for w in never), about.strip()))
+    return tuple(entries)
 
 
 def _parse_avoid_patterns(value: Any) -> Tuple[Tuple[str, str, float], ...]:

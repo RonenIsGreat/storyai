@@ -861,6 +861,12 @@ class Writer(ScenePromptMixin, ChapterPlanMixin, ContinuityMixin, RevisionMixin)
         for gram, count in prose_metrics.repeated_ngrams([measured.narration_text], top=3):
             if count >= 3:
                 issues.append(f"The phrase '{gram}' repeats {count} times; vary or cut it.")
+        all_text = " ".join(str(block.get("text", "")) for block in blocks)
+        for word, name, count in prose_metrics.canon_misses(cfg, all_text):
+            issues.append(
+                f"'{word}' appears {count} time(s); the fixed name is '{name}'. "
+                f"Replace every '{word}' with '{name}'."
+            )
         untagged = untagged_lines(blocks, present_count)
         if len(untagged) >= 2:
             examples = "; ".join(f'"{shorten_words(line, 8)}"' for line in untagged[:3])

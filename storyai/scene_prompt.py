@@ -38,6 +38,7 @@ from storyai import memory as scene_memory
 from storyai.budget import fits, shorten_words
 from storyai.config import Config
 from storyai.dialogue_parse import is_window_character
+from storyai.metrics import canon_text
 from storyai.progress import log_event
 
 #: Number of trailing words carried into the continuation section of a scene
@@ -304,6 +305,9 @@ class ScenePromptMixin:
         ]
         if cfg.avoid_phrases:
             style_lines.append("- Never use these phrases: " + ", ".join(cfg.avoid_phrases))
+        canon = canon_text(cfg)
+        if canon:
+            style_lines.append("- Fixed names, always exactly these words: " + canon)
         overused = self._overused_phrases() if show_overused else []
         if overused:
             style_lines.append(
@@ -350,6 +354,8 @@ class ScenePromptMixin:
             "describe them ('the guy in gold armor').",
             "- Keep every name the same once it is used: characters, classes, skills, "
             "items, places. Never switch one for a similar word.",
+            "- Never kill, maim or permanently remove a named character unless the "
+            "scene card says so. Danger can come close; the death needs the card.",
             "- Every surprise must make sense when it happens: if something attacks, "
             "show where it came from; if something appears, show what it is.",
             "- Thoughts are short and lead straight to what happens next. "

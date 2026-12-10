@@ -349,8 +349,30 @@ def test_model_load_is_lazy_and_uses_configured_cuda_settings(tmp_path, monkeypa
         model_path=str(model_path),
         n_ctx=12288,
         n_gpu_layers=-1,
+        flash_attn=False,
         verbose=False,
     )
+
+
+def test_model_load_passes_flash_attention(tmp_path, monkeypatch):
+    model_path = tmp_path / "model.gguf"
+    model_path.write_text("fake", encoding="utf-8")
+    fake_module = types.ModuleType("llama_cpp")
+    fake_module.llama_supports_gpu_offload = Mock(return_value=True)
+    native_model = Mock()
+    native_model.create_chat_completion.return_value = {
+        "choices": [{"message": {"content": "loaded"}, "finish_reason": "stop"}]
+    }
+    fake_module.Llama = Mock(return_value=native_model)
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = Mock()
+    fake_torch.cuda.is_available.return_value = True
+    monkeypatch.setitem(sys.modules, "llama_cpp", fake_module)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    LLMClient(model_path, flash_attn=True).complete("ping")
+
+    assert fake_module.Llama.call_args.kwargs["flash_attn"] is True
 
 
 def test_model_load_refuses_cpu_only_backend(tmp_path, monkeypatch):

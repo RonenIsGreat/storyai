@@ -121,7 +121,8 @@ def test_make_models(monkeypatch, tmp_path):
     llm, reviewer = main.make_models(config)
     assert isinstance(llm, RoleLLM) and isinstance(reviewer, RoleLLM)
     assert llm.pool is reviewer.pool
-    assert made[-1] == ("C:/models/editor.gguf", {"context_size": 8192, "gpu_layers": -1})
+    assert made[-1] == ("C:/models/editor.gguf", {"context_size": 8192, "gpu_layers": -1,
+                                                "flash_attn": False})
 
 
 # ---------------------------------------------------------------- batched review

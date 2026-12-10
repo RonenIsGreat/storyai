@@ -18,13 +18,16 @@ changed by the parse:
   one;
 - when a marker disagrees with an adjacent dialogue tag, the tag wins (it
   is what the reader sees) and the mismatch is reported;
+- a short unmarked quote in the middle of a sentence (scare quotes:
+  the "Janitor" status) stays part of the narration;
 - :func:`text_preserved` checks that no words were lost.
 
 Square brackets that are not markers (for example a LitRPG window
 ``[Quest Complete]``) stay in the narration untouched.
 
-Lines spoken by a game-system character (a cast member whose name or role
-says "system", see :func:`is_window_character`) are game windows: their
+Lines given to a game-system character with an explicit marker (a cast
+member whose name or role says "system", see :func:`is_window_character`)
+are game windows: their
 blocks get ``"window": True`` and start a paragraph of their own, so the
 text renders them as a window and the audio gives them the system's voice.
 """
@@ -271,19 +274,25 @@ def parse_prose(prose: str, cast: CastIndex) -> ParseResult:
         pieces: List[Tuple[str, str, Optional[str], Optional[str]]] = []
         # (kind, text, marker_label, raw_marker)
         cursor = 0
+        carry = ""  # narration (with scare quotes) not yet added as a piece
         for match in _QUOTE_RE.finditer(paragraph):
-            before = paragraph[cursor:match.start()]
+            before = carry + paragraph[cursor:match.start()]
+            carry = ""
             label = None
             marker = re.search(r"\[([^\[\]\n]{1,60})\]\s*$", before)
             if marker:
                 label = marker.group(1)
                 before = before[: marker.start()]
+            elif match.group(2) and _is_scare_quote(before, match.group(1), paragraph[match.end():]):
+                carry = before + match.group(0)
+                cursor = match.end()
+                continue
             pieces.append(("narration", before, None, None))
             pieces.append(("dialogue", match.group(1), label, marker.group(0) if marker else None))
             cursor = match.end()
             if match.group(2) == "":
                 break
-        pieces.append(("narration", paragraph[cursor:], None, None))
+        pieces.append(("narration", carry + paragraph[cursor:], None, None))
 
         paragraph_narration = " ".join(
             _strip_markers(text, cast) for kind, text, _, _ in pieces if kind == "narration"
@@ -322,6 +331,8 @@ def parse_prose(prose: str, cast: CastIndex) -> ParseResult:
                 tag = _tag_speaker(after["text"], cast, "after")
             if tag is None and before is not None and before["kind"] == "narration":
                 tag = _tag_speaker(before["text"], cast, "before")
+            if block["speaker"] in cast.window_speakers and label:
+                continue  # a marked game window is never re-assigned by a nearby tag
             if tag is not None and block["speaker"] not in (None, tag):
                 notes.append(
                     f"marker said {block['speaker']!r} but the prose tags "
@@ -354,12 +365,32 @@ def parse_prose(prose: str, cast: CastIndex) -> ParseResult:
                     notes.append(
                         f"no marker, the paragraph's only actor {actor!r}: {block['text'][:40]!r}"
                     )
-        for index, block, _ in para_blocks:
+        for index, block, label in para_blocks:
             if block["kind"] == "dialogue" and block["speaker"] is None:
                 unresolved.append(index)
-            _mark_window(blocks, index, cast)
+            if label:
+                _mark_window(blocks, index, cast)
 
     return ParseResult(blocks, unresolved, paragraphs_for_blocks, notes)
+
+
+def _is_scare_quote(before: str, inner: str, after: str) -> bool:
+    """A quoted word or two inside a sentence, not speech: the "Janitor" status.
+
+    Speech is marked, starts a sentence, follows a speech verb (she said
+    "Go"), is followed by a dialogue tag, or ends in ! or ?; scare quotes are
+    at most three words in the middle of a sentence (a final period or comma
+    inside the quotes is fine: his "content." Then...).
+    """
+    words = inner.split()
+    if not 1 <= len(words) <= 3 or re.search(r"[!?;:\u2026-]\s*$", inner.strip()):
+        return False
+    lead = before.rstrip()
+    if not lead or lead[-1] in '.!?:;"\u2014':
+        return False
+    if re.search(r"\b(?:" + _VERBS + r")\s*,?$", lead, re.IGNORECASE):
+        return False
+    return not re.match(r"\s*[,.!?]?\s*(?:\w+\s+)?(?:" + _VERBS + r")\b", after, re.IGNORECASE)
 
 
 def _mark_window(blocks: List[Dict[str, Any]], index: int, cast: CastIndex) -> None:
@@ -397,7 +428,6 @@ def resolve_unresolved(result: ParseResult, labels: Dict[int, str], cast: CastIn
         speaker = cast.resolve(label) if isinstance(label, str) else None
         if speaker is not None:
             result.blocks[index]["speaker"] = speaker
-            _mark_window(result.blocks, index, cast)
             result.notes.append(
                 f"labeller chose {speaker!r}: {result.blocks[index]['text'][:40]!r}"
             )

@@ -139,6 +139,7 @@ class LLMClient:
         client: Optional[Any] = None,
         context_size: int = 12288,
         gpu_layers: int = -1,
+        flash_attn: bool = False,
         max_retries: int = 3,
         backoff_base: float = 1.0,
         sleep: Callable[[float], None] = time.sleep,
@@ -158,6 +159,7 @@ class LLMClient:
         ):
             raise ValueError("gpu_layers must be -1 (all) or a non-negative integer")
         self.gpu_layers = gpu_layers
+        self.flash_attn = bool(flash_attn)
         self.max_retries = max_retries
         self.backoff_base = backoff_base
         self._sleep = sleep
@@ -204,13 +206,15 @@ class LLMClient:
             )
         print(
             f"Loading GGUF model: {self.model_path} "
-            f"(context {self.context_size:,}, GPU layers {self.gpu_layers})"
+            f"(context {self.context_size:,}, GPU layers {self.gpu_layers}"
+            + (", flash attention" if self.flash_attn else "") + ")"
         )
         try:
             self._model = llama_cpp.Llama(
                 model_path=str(self.model_path),
                 n_ctx=self.context_size,
                 n_gpu_layers=self.gpu_layers,
+                flash_attn=self.flash_attn,
                 verbose=False,
             )
         except Exception as exc:  # noqa: BLE001 - native runtime errors vary

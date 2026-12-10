@@ -40,6 +40,7 @@ __all__ = [
     "ChapterMetrics", "measure_text", "measure_blocks", "load_chapter", "main",
     "avoid_pattern", "default_patterns", "review_patterns", "thought_runs",
     "repeated_feelings", "ngram_counts", "repeats_from_earlier",
+    "canon_text", "canon_misses",
 ]
 
 #: Narration phrases that filter the experience through the narrator.
@@ -80,6 +81,28 @@ _STOPWORDS = frozenset(
     "their this that there then than so not no do did didn't don't just like what "
     "had have has up down out into over".split()
 )
+
+
+def canon_text(config: object) -> str:
+    """``canon`` as one prompt line: ``Janitor (Daniel's class; never Custodian); ...``."""
+    parts = []
+    for name, never, about in getattr(config, "canon", ()) or ():
+        notes = [about] if about else []
+        if never:
+            notes.append("never " + " or ".join(never))
+        parts.append(name + (f" ({'; '.join(notes)})" if notes else ""))
+    return "; ".join(parts)
+
+
+def canon_misses(config: object, text: str) -> List[Tuple[str, str, int]]:
+    """``(wrong word, right name, count)`` for each ``canon`` never-word in *text*."""
+    found = []
+    for name, never, _about in getattr(config, "canon", ()) or ():
+        for word in never:
+            count = len(re.findall(rf"(?<![\w-]){re.escape(word)}(?![\w-])", text, re.IGNORECASE))
+            if count:
+                found.append((word, name, count))
+    return found
 
 
 def _words(text: str) -> List[str]:
