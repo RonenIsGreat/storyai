@@ -1,5 +1,6 @@
 """Tests for storyai.main: the per-book CLI pipeline (write, audio, finalize; fully mocked)."""
 
+import dataclasses
 import json
 import re
 import os
@@ -179,7 +180,7 @@ class RecordingConsole:
         self.lines.append(" ".join(str(a) for a in args))
 
 
-def install_finalize_stub(monkeypatch, events):
+def install_finalize_stub(monkeypatch, events, metas=None):
     """Replace ``main.finalize_book`` with a non-destructive stub.
 
     Records the call in *events* and moves the book's chapter MP3s into
@@ -191,6 +192,8 @@ def install_finalize_stub(monkeypatch, events):
 
     def finalize_stub(state, book, book_title, final_root="final", num_chapters=None, meta=None):
         events.append(("finalize", book))
+        if metas is not None:
+            metas[book] = meta
         audio_dir = state.step_path("audio", book, 1, "mp3").parent
         mp3s = []
         if audio_dir.is_dir():
@@ -218,10 +221,11 @@ def env(tmp_path, monkeypatch):
         "console": RecordingConsole(),
         "root": tmp_path / "output",
         "events": events,
+        "metas": {},
     }
     # run_pipeline finalizes each book; the stub keeps the book work
     # trees (and state) intact so rerun/resume tests can inspect them.
-    install_finalize_stub(monkeypatch, events)
+    install_finalize_stub(monkeypatch, events, env["metas"])
     # Record chapter writes in the same events list for ordering asserts.
     original_write_chapter = Writer.write_chapter
 
@@ -234,11 +238,12 @@ def env(tmp_path, monkeypatch):
     return env
 
 
-def _run(env):
+def _run(env, seed=True):
     # The planner's book_title step takes its is_done fast path when the
     # title artifact exists; seed it so the mocked LLM (which has no
     # title prompt) is never called for titles.
-    seed_title_artifacts(env["state"], env["config"])
+    if seed:
+        seed_title_artifacts(env["state"], env["config"])
     # run_pipeline finalizes each book into CWD-relative final/<slug>/;
     # chdir to the run's parent dir so that lands under tmp_path.
     old_cwd = os.getcwd()
@@ -801,3 +806,105 @@ def test_main_corrupt_prior_ledger_fails_with_actionable_error(
     assert rc == 1
     err = capsys.readouterr().err
     assert "error: prior book ledger is corrupt" in err
+
+
+# ---------------------------------------------------------------------------
+# Cover step and the details each finished book is tagged with
+# ---------------------------------------------------------------------------
+
+
+def spy_on_covers(monkeypatch, env):
+    """Record every make_cover call (in the events list too) and run it."""
+    calls = []
+    real = main.make_cover
+
+    def spy(out_path, **kwargs):
+        calls.append(kwargs)
+        env["events"].append(("cover", len(calls)))
+        return real(out_path, **kwargs)
+
+    monkeypatch.setattr(main, "make_cover", spy)
+    env["engine"].close.side_effect = lambda: env["events"].append(("engine_closed",))
+    return calls
+
+
+def test_finished_books_carry_series_author_and_chapter_titles(env, monkeypatch):
+    covers = spy_on_covers(monkeypatch, env)
+    state = env["state"]
+    seed_title_artifacts(state, env["config"])
+    write_json(state.step_path("plan", 1, 0, "title"), {
+        "title": BOOK_TITLES[1],
+        "cover_art": "A lantern in a flooded street.",
+        "blurb": "The city is drowning. Mara has one night.",
+    })
+    _run(env, seed=False)
+
+    # No series name from the arc: book 1's title names the series, once.
+    series = json.loads((env["root"] / "series" / "series.json").read_text(encoding="utf-8"))
+    assert series == {"title": "The Dying City"}
+    first, second = env["metas"][1], env["metas"][2]
+    assert (first.title, first.series, first.sequence) == ("The Dying City", "The Dying City", 1)
+    assert (second.title, second.series, second.sequence) == ("The Gate", "The Dying City", 2)
+    assert first.author == "StoryAI" and first.narrator == "StoryAI"
+    assert first.chapter_titles == ["First", "Second"]
+    assert first.description == "The city is drowning. Mara has one night."
+    assert second.description == ""
+    assert first.genre == "fantasy" and first.year >= 2026
+    # The cover is made for each book from its own scene, with series and number.
+    assert first.cover == env["root"] / "book_01" / "cover.jpg" and first.cover.is_file()
+    assert covers[0]["cover_art"] == "A lantern in a flooded street."
+    assert (covers[0]["series"], covers[0]["book_number"]) == ("The Dying City", 1)
+    assert (covers[1]["title"], covers[1]["book_number"]) == ("The Gate", 2)
+    # Order per book: voices released, then cover, then finalize.
+    events = env["events"]
+    last_synth = max(i for i, e in enumerate(events) if e[:2] == ("synth", 1))
+    closed = min(i for i, e in enumerate(events) if e == ("engine_closed",) and i > last_synth)
+    assert last_synth < closed < events.index(("cover", 1)) < events.index(("finalize", 1))
+    assert "event=cover" in (env["root"] / "progress.log").read_text(encoding="utf-8")
+
+
+def test_configured_series_title_and_author_win(env):
+    env["config"] = dataclasses.replace(
+        env["config"], series_title="Drowned Cities", author="Ronen Rossin"
+    )
+    _run(env)
+    meta = env["metas"][1]
+    assert (meta.series, meta.author) == ("Drowned Cities", "Ronen Rossin")
+    assert not (env["root"] / "series" / "series.json").exists()
+
+
+def test_cover_disabled_makes_no_cover(env):
+    env["config"] = dataclasses.replace(env["config"], cover_enabled=False)
+    _run(env)
+    assert env["metas"][1].cover is None
+    assert not list(env["root"].rglob("cover.jpg"))
+
+
+def test_single_book_has_no_series(env, monkeypatch):
+    covers = spy_on_covers(monkeypatch, env)
+    env["config"] = dataclasses.replace(env["config"], num_books=1)
+    env["state"] = RunState(root=env["root"], config=env["config"])
+    _run(env)
+    meta = env["metas"][1]
+    assert (meta.series, meta.sequence) == ("", None)
+    assert (covers[0]["series"], covers[0]["book_number"]) == ("", None)
+
+
+
+@pytest.mark.parametrize("command", ["run", "audio"])
+def test_cli_rejects_zero_chapters(tmp_path, monkeypatch, capsys, command):
+    config = make_config(tmp_path)
+    cfg_path = tmp_path / "config.yaml"
+    config.dump(cfg_path)
+    engine_factory = MagicMock()
+    monkeypatch.setattr(main, "create_engine", engine_factory)
+    monkeypatch.setattr(main, "LLMClient", MagicMock())
+    old_cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        rc = main.main(["--config", str(cfg_path), command, "--chapters", "0"])
+    finally:
+        os.chdir(old_cwd)
+    assert rc == 1
+    assert "--chapters must be 1 or more" in capsys.readouterr().err
+    engine_factory.assert_not_called()  # stopped before loading any model

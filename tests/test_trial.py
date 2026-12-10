@@ -187,3 +187,49 @@ def test_trial_config_validation(tmp_path):
                          ({"chapter": 2}, "unknown trial")):
         with pytest.raises(ConfigError, match=message):
             Config.load(write_config(tmp_path, trial=bad))
+
+
+def test_trial_makes_the_cover_for_an_early_look(workdir, capsys):
+    llm = scripted_llm()
+    config, state = make(workdir, llm, trial={"chapters": 1, "audio": False}, author="Ronen Rossin")
+    run(config, state, llm, Engine())
+    cover = state.step_path("audio", 1, 0, "cover")
+    assert cover.is_file()
+    assert f"Cover:    {cover}" in capsys.readouterr().out
+    # The full run reuses it rather than making a new one.
+    before = cover.read_bytes()
+    full, state = make(workdir, llm, author="Ronen Rossin")
+    run(full, state, llm, Engine())
+    book = workdir / "final" / "Ronen Rossin" / "A Title" / "Book 1 - A Title"
+    assert (book / "cover.jpg").read_bytes() == before
+
+
+def test_full_run_writes_an_audiobookshelf_library(workdir, monkeypatch):
+    from storyai import finalize
+
+    tagged = []
+
+    def fake_tag(src, dst, tags, cover=None, run=None):
+        tagged.append((dst.name, tags))
+        dst.write_bytes(src.read_bytes())
+        return dst
+
+    monkeypatch.setattr(finalize, "tag_mp3", fake_tag)
+    llm = scripted_llm()
+    config, state = make(workdir, llm, author="Ronen Rossin")
+    run(config, state, llm, Engine())
+
+    series = workdir / "final" / "Ronen Rossin" / "A Title"
+    assert sorted(p.name for p in series.iterdir()) == ["Book 1 - A Title", "Book 2 - A Title"]
+    book1 = series / "Book 1 - A Title"
+    assert sorted(p.name for p in book1.iterdir()) == [
+        "01 - Ch 1.mp3", "02 - Ch 2.mp3", "03 - Ch 3.mp3",
+        "cover.jpg", "metadata.opf", "reader.txt",
+    ]
+    names = [name for name, _ in tagged]
+    assert names == ["01 - Ch 1.mp3", "02 - Ch 2.mp3", "03 - Ch 3.mp3", "01 - Ch 1.mp3", "02 - Ch 2.mp3"]
+    tags = tagged[3][1]
+    assert tags["album"] == "A Title" and tags["artist"] == "Ronen Rossin"
+    assert tags["series"] == "A Title" and tags["series-part"] == "2" and tags["track"] == "1/2"
+    assert not list((workdir / "output").glob("book_0*"))  # work trees removed
+    assert not list((workdir / "output" / "series").glob("finalizing_*"))

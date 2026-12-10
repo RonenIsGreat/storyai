@@ -3,8 +3,11 @@ dashboard's live snapshots and the pipeline's progress events."""
 
 import json
 import os
+import urllib.error
 import urllib.request
 from pathlib import Path
+
+import pytest
 
 from storyai import main
 from storyai.dashboard import ProgressDashboard
@@ -246,3 +249,27 @@ def test_pipeline_drives_the_progress_model_and_resume_counts_finished_work(tmp_
     book = whole.snapshot()["overall"]["book"]
     assert book["label"] == "Book 1" and 0 < book["percent"] < 100
     assert whole.snapshot()["overall"]["phases"][1]["detail"] == "2/3 chapters"
+
+
+
+def test_dashboard_unknown_path_is_404_and_busy_port_is_avoided():
+    first = ProgressDashboard(port=0)
+    url = first.start()
+    second = ProgressDashboard(port=first.port)  # already taken
+    try:
+        other = second.start()
+        assert other != url and second.port != first.port
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(url + "secret.txt", timeout=5)
+        assert error.value.code == 404
+    finally:
+        second.stop()
+        first.stop()
+
+
+def test_dashboard_stop_is_safe_twice_and_before_start():
+    dashboard = ProgressDashboard(port=0)
+    dashboard.stop()  # never started
+    dashboard.start()
+    dashboard.stop()
+    dashboard.stop()

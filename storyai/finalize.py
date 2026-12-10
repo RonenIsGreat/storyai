@@ -161,33 +161,59 @@ def _write_library_book(
     ``cover.jpg``, ``desc.txt``, ``reader.txt`` and ``metadata.opf``. If
     tagging a file fails (no ffmpeg, say), it is copied untagged and the
     problem is logged, so the book is never lost.
+
+    The book is built in ``output/book_XX/library/`` and moved into the
+    library in one step, so the library never shows a half-written book.
+    The chosen folder is recorded first (``series/finalizing_book_XX.json``):
+    if the run stops after the move, the rerun replaces that same folder
+    instead of adding a second copy of the book.
     """
-    final_dir = library_dir(final_root, meta)
-    suffix = 2
-    base = final_dir
-    while final_dir.exists():
-        final_dir = base.parent / f"{base.name} ({suffix})"
-        suffix += 1
-    final_dir.mkdir(parents=True)
+    staging = state.root / f"book_{book:02d}" / "library"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
     cover = Path(meta.cover) if meta.cover and Path(meta.cover).is_file() else None
     tag = tagger or (lambda src, dst, tags, art: tag_mp3(src, dst, tags, art))
     for number in range(1, num_chapters + 1):
         source = audio_dir / f"chapter_{number:02d}.mp3"
         title = meta.chapter_titles[number - 1] if number <= len(meta.chapter_titles) else ""
-        target = final_dir / chapter_file_name(number, num_chapters, title)
+        target = staging / chapter_file_name(number, num_chapters, title)
         try:
             tag(source, target, chapter_tags(meta, number, num_chapters), cover)
         except (AssemblyError, OSError) as exc:
             log_event(state.root, "finalize", f"could not tag {source.name}, copied it untagged: {exc}"[:300], book)
             shutil.copyfile(source, target)
     if cover is not None:
-        shutil.copyfile(cover, final_dir / "cover.jpg")
+        shutil.copyfile(cover, staging / "cover.jpg")
     if meta.description:
-        (final_dir / "desc.txt").write_text(meta.description + "\n", encoding="utf-8")
+        (staging / "desc.txt").write_text(meta.description + "\n", encoding="utf-8")
     if meta.narrator:
-        (final_dir / "reader.txt").write_text(meta.narrator + "\n", encoding="utf-8")
-    (final_dir / "metadata.opf").write_text(opf_document(meta), encoding="utf-8")
+        (staging / "reader.txt").write_text(meta.narrator + "\n", encoding="utf-8")
+    (staging / "metadata.opf").write_text(opf_document(meta), encoding="utf-8")
+
+    pending = _pending_path(state, book)
+    final_dir = None
+    if pending.is_file():
+        try:
+            final_dir = Path(json.loads(pending.read_text(encoding="utf-8"))["final"])
+        except (OSError, ValueError, KeyError, TypeError):
+            final_dir = None
+        if final_dir is not None and final_dir.exists():
+            shutil.rmtree(final_dir)  # our own folder from the interrupted run
+    if final_dir is None:
+        final_dir = base = library_dir(final_root, meta)
+        suffix = 2
+        while final_dir.exists():
+            final_dir = base.parent / f"{base.name} ({suffix})"
+            suffix += 1
+        write_json(pending, {"final": str(final_dir)})
+    final_dir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(staging), str(final_dir))
     return final_dir
+
+
+def _pending_path(state: RunState, book: int) -> Path:
+    return state.root / "series" / f"finalizing_book_{book:02d}.json"
 
 
 def finalize_book(
@@ -235,6 +261,13 @@ def finalize_book(
     if num_chapters is None:
         raise ValueError("finalize_book needs chapters_per_book to be known")
     audio_dir = state.step_path("audio", book, 1, "mp3").parent
+    moved = _moved_final_dir(state, book) if meta is not None else None
+    if moved is not None and not all(
+        (audio_dir / f"chapter_{i:02d}.mp3").is_file() for i in range(1, num_chapters + 1)
+    ):
+        # The book reached the library and its work tree was (partly)
+        # deleted before the run stopped: only the bookkeeping is left.
+        return _commit_finalized(state, book, book_title, moved, num_chapters)
     missing = [
         f"chapter_{i:02d}.mp3"
         for i in range(1, num_chapters + 1)
@@ -267,10 +300,31 @@ def finalize_book(
             kept.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, kept)
 
-    shutil.rmtree(state.root / f"book_{book:02d}")
+    return _commit_finalized(state, book, book_title, final_dir, num_chapters)
 
+
+def _moved_final_dir(state: RunState, book: int) -> Optional[Path]:
+    """The library folder an interrupted finalize already moved the book to."""
+    pending = _pending_path(state, book)
+    if not pending.is_file():
+        return None
+    try:
+        final_dir = Path(json.loads(pending.read_text(encoding="utf-8"))["final"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return final_dir if final_dir.is_dir() else None
+
+
+def _commit_finalized(
+    state: RunState, book: int, book_title: str, final_dir: Path, num_chapters: int
+) -> Path:
+    """Remove what is left of the work tree, reset the book's state and write
+    the receipt (the commit point)."""
+    work = state.root / f"book_{book:02d}"
+    if work.exists():
+        shutil.rmtree(work)
     state.clear_book(book)
-
+    receipt_path = state.step_path("audio", book, 0, "finalized")
     receipt = {
         "final": str(final_dir),
         "chapters": num_chapters,
@@ -279,4 +333,5 @@ def finalize_book(
     }
     write_json(receipt_path, receipt)
     state.mark_done("audio", book, 0, "finalized")
+    _pending_path(state, book).unlink(missing_ok=True)
     return final_dir

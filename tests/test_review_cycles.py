@@ -222,6 +222,64 @@ def test_book_revision_off_makes_no_calls(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Safety nets: an unattended run must never make a book worse or stop
+# because an editing step failed.
+# ---------------------------------------------------------------------------
+
+
+def failing(prompt):
+    raise LLMError("the model returned broken JSON three times")
+
+
+def test_quality_bar_keeps_the_old_scene_when_the_rewrite_is_worse(tmp_path):
+    scores = [{"score": 3, "weakest_scene": 1, "problem": "The opening drags."},
+              {"score": 7, "weakest_scene": 1, "problem": "Fine."}]
+    llm = ScriptedLLM(
+        complete=[("CURRENT VERSION OF THIS SCENE", "I left."),  # less than half as long
+                  ("Write this scene:", SCENE_PROSE)],
+        complete_json=[("Score this chapter", scores)],
+    )
+    config, state = make(tmp_path, llm, review=review(chapter_min_score=6))
+    writer = Writer(config, state, llm)
+    writer.write_chapter(1, 1, scene_entry(), BIBLE)
+    assert len(llm.prompts("complete", "CURRENT VERSION OF THIS SCENE")) >= 1
+    assert store_of(writer)["0"]["prose"] == SCENE_PROSE
+    assert "kept the old scene" in (state.root / "progress.log").read_text(encoding="utf-8")
+    assert state.is_done("write", 1, 1, "chapter")
+
+
+@pytest.mark.parametrize("cycle, needle, event", [
+    ({"chapter_min_score": 6}, "Score this chapter", "event=quality"),
+    ({"continuity_audit": True}, "continuity errors", "event=audit"),
+])
+def test_a_failing_chapter_check_is_skipped_not_fatal(tmp_path, cycle, needle, event):
+    llm = ScriptedLLM(complete=[("Write this scene:", SCENE_PROSE)],
+                      complete_json=[(needle, failing)])
+    config, state = make(tmp_path, llm, review=review(**cycle))
+    ledger = {"locations": ["Daniel is in the warehouse"], "used_bits": []}
+    writer = Writer(config, state, llm)
+    writer.write_chapter(1, 1, scene_entry(), BIBLE, ledger=ledger)
+    assert state.is_done("write", 1, 1, "chapter")
+    assert store_of(writer)["0"]["prose"] == SCENE_PROSE
+    log = (state.root / "progress.log").read_text(encoding="utf-8")
+    assert event in log and "skipped" in log
+
+
+def test_book_revision_failure_is_skipped_not_fatal(tmp_path):
+    llm = ScriptedLLM(complete=[("Write this scene:", SCENE_PROSE)],
+                      complete_json=[("editor of a whole novel", failing)])
+    config, state = make(tmp_path, llm, review=review(book_revision=True))
+    writer = Writer(config, state, llm)
+    for chapter in (1, 2):
+        writer.write_chapter(1, chapter, scene_entry(), BIBLE)
+        state.step_path("write", 1, chapter, "summary").write_text("Summary.", encoding="utf-8")
+    record = writer.revise_book(1, outline_of(2), BIBLE, {"used_bits": []})
+    assert record["issues"] == []
+    assert not llm.prompts("complete", "CURRENT VERSION")
+    assert store_of(writer, 2)["0"]["prose"] == SCENE_PROSE
+
+
+# ---------------------------------------------------------------------------
 # Scene index
 # ---------------------------------------------------------------------------
 

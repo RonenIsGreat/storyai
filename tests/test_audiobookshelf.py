@@ -5,6 +5,7 @@ Audiobookshelf library layout (``final/<Author>/<Series>/Book N - <Title>/``).
 import json
 import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -12,7 +13,7 @@ import pytest
 import yaml
 
 from storyai.assemble import tag_mp3
-from storyai.config import Config
+from storyai.config import Config, ConfigError
 from storyai.cover import COVER_SIZE, make_cover
 from storyai.finalize import (
     BookMeta,
@@ -97,9 +98,22 @@ def test_config_defaults_without_author(tmp_path):
     assert "series_title" not in config.to_dict()
 
 
-def test_config_rejects_unknown_cover_style(tmp_path):
-    with pytest.raises(Exception):
-        load_config(tmp_path, cover={"style": "oil-paint"})
+@pytest.mark.parametrize("extra, message", [
+    ({"cover": {"style": "oil-paint"}}, "cover.style"),
+    ({"cover": {"steps": 0}}, "cover.steps"),
+    ({"cover": {"steps": "many"}}, "cover.steps"),
+    ({"cover": {"enabled": "yes"}}, "cover.enabled"),
+    ({"cover": {"model": " "}}, "cover.model"),
+    ({"cover": {"size": 2000}}, "cover"),
+    ({"author": 42}, "author"),
+])
+def test_config_rejects_bad_cover_and_names(tmp_path, extra, message):
+    with pytest.raises(ConfigError, match=message):
+        load_config(tmp_path, **extra)
+
+
+def test_config_blank_author_falls_back(tmp_path):
+    assert load_config(tmp_path, author="   ").author == "StoryAI"
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +141,29 @@ def test_book_title_keeps_cover_art_and_blurb(tmp_path):
     assert record["blurb"] == "Earth is a game now. Daniel drew the worst class."
     prompt = llm.complete_json.call_args.args[0]
     assert '"cover_art"' in prompt and '"blurb"' in prompt
+
+
+ARC_ENTRY = {"goal": "g", "climax": "c", "change": "x"}
+
+
+def test_arc_names_the_series(tmp_path):
+    planner, state, llm = make_planner(tmp_path)
+    llm.complete_json.return_value = {
+        "series_title": '  "Glitch   World" ',
+        "books": [dict(ARC_ENTRY, book=str(n)) for n in (1, 2, 3)],
+    }
+    planner.series_arc({"characters": [], "world": "w", "rules": [], "themes": []})
+    assert '"series_title"' in llm.complete_json.call_args.args[0]
+    saved = json.loads(state.step_path("plan", 0, 0, "series").read_text(encoding="utf-8"))
+    assert saved == {"title": "Glitch World"}
+    assert planner.series_name("Book One") == "Glitch World"
+
+
+def test_arc_without_series_title_writes_nothing(tmp_path):
+    planner, state, llm = make_planner(tmp_path)
+    llm.complete_json.return_value = {"books": [dict(ARC_ENTRY, book=str(n)) for n in (1, 2, 3)]}
+    planner.series_arc({"characters": [], "world": "w", "rules": [], "themes": []})
+    assert not state.step_path("plan", 0, 0, "series").exists()
 
 
 def test_series_name_order(tmp_path):
@@ -310,9 +347,45 @@ def test_finalize_copies_untagged_when_tagging_fails(tmp_path):
     final = finalize_book(state, 1, "The Worst Class", final_root=tmp_path / "final",
                           num_chapters=2, meta=meta(), tagger=tagger)
     assert (final / "01 - Cold Stone.mp3").read_bytes() == b"audio 1"
-    log = (state.root / "events.jsonl")
-    if log.is_file():
-        assert "could not tag" in log.read_text(encoding="utf-8")
+    assert "could not tag chapter_01.mp3" in (state.root / "progress.log").read_text(encoding="utf-8")
+
+
+def test_finalize_interrupted_mid_book_leaves_one_folder(tmp_path):
+    state = book_state(tmp_path)
+    calls = []
+
+    def crashing(src, dst, tags, art):
+        calls.append(src.name)
+        if len(calls) == 2:
+            raise KeyboardInterrupt  # power cut while tagging chapter 2
+        shutil.copyfile(src, dst)
+
+    with pytest.raises(KeyboardInterrupt):
+        finalize_book(state, 1, "The Worst Class", final_root=tmp_path / "final",
+                      num_chapters=2, meta=meta(), tagger=crashing)
+    # Nothing half-written reached the library.
+    assert not (tmp_path / "final").exists()
+    final = finalize_book(state, 1, "The Worst Class", final_root=tmp_path / "final",
+                          num_chapters=2, meta=meta(),
+                          tagger=lambda s, d, t, a: shutil.copyfile(s, d))
+    assert [p.name for p in final.parent.iterdir()] == ["Book 1 - The Worst Class"]
+    assert not (state.root / "series" / "finalizing_book_01.json").exists()
+
+
+def test_finalize_rerun_replaces_its_own_moved_folder(tmp_path):
+    # The run stopped after moving the book into the library but before the
+    # receipt: the rerun reuses that folder instead of adding "(2)".
+    state = book_state(tmp_path)
+    earlier = library_dir(tmp_path / "final", meta())
+    earlier.mkdir(parents=True)
+    (earlier / "stale.mp3").write_bytes(b"old")
+    write_json(state.root / "series" / "finalizing_book_01.json", {"final": str(earlier)})
+    final = finalize_book(state, 1, "The Worst Class", final_root=tmp_path / "final",
+                          num_chapters=2, meta=meta(),
+                          tagger=lambda s, d, t, a: shutil.copyfile(s, d))
+    assert final == earlier
+    assert not (final / "stale.mp3").exists() and (final / "01 - Cold Stone.mp3").is_file()
+    assert [p.name for p in final.parent.iterdir()] == ["Book 1 - The Worst Class"]
 
 
 # ---------------------------------------------------------------------------
@@ -350,3 +423,63 @@ def test_tag_mp3_writes_id3_tags_and_cover(tmp_path):
     assert kinds.count("audio") == 1 and kinds.count("video") == 1
     pic = next(s for s in probe["streams"] if s["codec_type"] == "video")
     assert pic.get("disposition", {}).get("attached_pic") == 1
+
+
+@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg not installed")
+def test_tag_mp3_without_cover_keeps_unusual_text(tmp_path):
+    src = tmp_path / "in.mp3"
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+         "-c:a", "libmp3lame", "-b:a", "64k", "-metadata", "title=old title", str(src)],
+        check=True,
+    )
+    dst = tmp_path / "out.mp3"
+    odd = meta(title='Level = "Zero" · אבג', chapter_titles=["A; B & C"], description="")
+    tag_mp3(src, dst, chapter_tags(odd, 1, 1))
+    probe = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(dst)],
+        check=True, capture_output=True, text=True, encoding="utf-8",
+    ).stdout)
+    tags = {k.lower(): v for k, v in probe["format"]["tags"].items()}
+    assert tags["album"] == 'Level = "Zero" · אבג'
+    assert tags["title"] == "Chapter 1: A; B & C"  # the source's old title is not kept
+    assert "description" not in tags  # empty values are left out
+    assert [s["codec_type"] for s in probe["streams"]] == ["audio"]
+
+
+@pytest.mark.parametrize("stop_at", ["clear_book", "deleting_work_tree"])
+def test_finalize_rerun_after_the_book_reached_the_library(tmp_path, monkeypatch, stop_at):
+    """The run stopped after the book was moved into the library, while the
+    work tree was being deleted or the state reset: the rerun only finishes
+    the bookkeeping (no error about missing MP3s, no second folder)."""
+    from storyai import finalize as finalize_module
+
+    state = book_state(tmp_path)
+    copy = lambda s, d, t, a: shutil.copyfile(s, d)  # noqa: E731
+    with monkeypatch.context() as patch:
+        if stop_at == "clear_book":
+            def stop(self, book):
+                raise KeyboardInterrupt
+            patch.setattr(RunState, "clear_book", stop)
+        else:
+            real_rmtree = shutil.rmtree
+
+            def partial_rmtree(path, *args, **kwargs):
+                if Path(path).name == "book_01":
+                    real_rmtree(Path(path) / "audio")  # deleted the MP3s, then stopped
+                    raise KeyboardInterrupt
+                return real_rmtree(path, *args, **kwargs)
+            patch.setattr(finalize_module.shutil, "rmtree", partial_rmtree)
+        with pytest.raises(KeyboardInterrupt):
+            finalize_book(state, 1, "The Worst Class", final_root=tmp_path / "final",
+                          num_chapters=2, meta=meta(), tagger=copy)
+    assert not state.is_done("audio", 1, 0, "finalized")
+
+    final = finalize_book(state, 1, "The Worst Class", final_root=tmp_path / "final",
+                          num_chapters=2, meta=meta(), tagger=copy)
+    assert final == library_dir(tmp_path / "final", meta())
+    assert [p.name for p in final.parent.iterdir()] == [final.name]
+    assert (final / "02 - Status Useless.mp3").is_file()
+    assert state.is_done("audio", 1, 0, "finalized")
+    assert not (state.root / "book_01").exists()
+    assert not (state.root / "series" / "finalizing_book_01.json").exists()
