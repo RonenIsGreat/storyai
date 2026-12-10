@@ -118,6 +118,7 @@ from storyai.dialogue_parse import (
 )
 from storyai.emotions import normalize_emotion, to_intensity, to_palette
 from storyai import metrics as prose_metrics
+from storyai.budget import dedupe_characters, fit_prompt, fits, ledger_text, shorten_words
 from storyai.llm import LLMClient, LLMError, strip_code_fences
 from storyai.progress import log_event
 from storyai.revision import RevisionMixin, find_quote, quoted_issues
@@ -151,6 +152,20 @@ LEDGER_KEYS = (
 _OPTIONAL_LEDGER_KEYS = frozenset({"characters", "clues_revealed", "setups_open"})
 #: ``used_bits`` keeps only the newest entries so prompts stay small.
 _USED_BITS_LIMIT = 40
+#: Earlier chapter summaries shown in full in a scene prompt (newest first);
+#: older ones are shortened to ``_OLD_SUMMARY_WORDS`` words.
+_RECENT_SUMMARIES = 5
+_OLD_SUMMARY_WORDS = 25
+#: Scene-prompt trim levels, used when the full prompt would not leave room
+#: for the scene and a revision of it: (recent summaries in full, show older
+#: summaries shortened, related scenes, overused-phrase list, voice sample,
+#: continuation words).
+_TRIM_LEVELS = (
+    (_RECENT_SUMMARIES, True, True, True, True, _TAIL_WORDS),
+    (_RECENT_SUMMARIES, True, False, False, True, _TAIL_WORDS),
+    (3, False, False, False, True, 400),
+    (1, False, False, False, False, 250),
+)
 SCENE_BLOCKS_VERSION = 2
 #: Keys a stored scene record may have.
 _SCENE_RECORD_KEYS = {"blocks", "prose", "review"}
@@ -567,7 +582,37 @@ class Writer(RevisionMixin):
             return header
         return header + "\n  " + "\n  ".join(parts)
 
-    def _scene_prompt(
+    def _scene_prompt(self, *args: Any, **kwargs: Any) -> str:
+        """The scene prompt (:meth:`_build_scene_prompt`), trimmed to fit.
+
+        Late in a long book the full prompt (every earlier summary, related
+        scenes, the voice sample...) can leave too little of the context for
+        the scene and for a revision that repeats the draft. Then the least
+        important parts are cut step by step (:data:`_TRIM_LEVELS`) until it
+        fits; each trim is logged as a ``context`` event.
+        """
+        target_words = kwargs["target_words"] if "target_words" in kwargs else args[5]
+        needed = self._scene_max_tokens(target_words) + int(
+            target_words * _LENGTH_RANGE[1] * 1.4
+        )
+        prompt = ""
+        for level in range(len(_TRIM_LEVELS)):
+            self._prompt_trim = level
+            try:
+                prompt = self._build_scene_prompt(*args, **kwargs)
+            finally:
+                self._prompt_trim = 0
+            if fits(self.llm, prompt, needed):
+                break
+        if level:
+            location = getattr(self, "_log_location", None) or ()
+            log_event(
+                self.state.root, "context",
+                f"scene prompt trimmed to level {level} to fit the context", *location,
+            )
+        return prompt
+
+    def _build_scene_prompt(
         self,
         beat: str,
         bible: Optional[Dict[str, Any]],
@@ -589,6 +634,8 @@ class Writer(RevisionMixin):
         when an existing scene is rewritten so it still leads into it.
         """
         cfg = self.config
+        (keep_recent, show_older, show_related, show_overused, show_sample,
+         tail_words) = _TRIM_LEVELS[getattr(self, "_prompt_trim", 0)]
         beats = list(beats) if beats else [beat]
         card = card or {}
         narration_speaker = _first_person_protagonist(cfg, bible) or "narrator"
@@ -607,14 +654,14 @@ class Writer(RevisionMixin):
         ]
         if cfg.avoid_phrases:
             style_lines.append("- Never use these phrases: " + ", ".join(cfg.avoid_phrases))
-        overused = self._overused_phrases()
+        overused = self._overused_phrases() if show_overused else []
         if overused:
             style_lines.append(
                 "- Already overused in this book, so don't use them again: "
                 + "; ".join(f"'{phrase}'" for phrase in overused)
             )
         style = "\n".join(style_lines)
-        sample = self._narration_sample()
+        sample = self._narration_sample() if show_sample else ""
         if sample:
             style += (
                 "\n\nVOICE SAMPLE\nThis is how the narration should sound. Match its "
@@ -673,17 +720,32 @@ class Writer(RevisionMixin):
             characters_block = "No named characters in this beat."
 
         # 4. Earlier chapters in this book (one line each).
-        earlier_lines = [
-            f"Chapter {num}: {prior_summaries[num]}"
-            for num in range(1, chapter_num)
+        # The newest summaries in full, older ones shortened (or left out
+        # when the prompt has to be trimmed), so a long book still fits.
+        summarized = [
+            num for num in range(1, chapter_num)
             if num in prior_summaries and prior_summaries[num]
         ]
+        recent_nums = set(summarized[-keep_recent:]) if keep_recent else set()
+        earlier_lines = []
+        hidden = 0
+        for num in summarized:
+            if num in recent_nums:
+                earlier_lines.append(f"Chapter {num}: {prior_summaries[num]}")
+            elif show_older:
+                earlier_lines.append(
+                    f"Chapter {num}: {shorten_words(prior_summaries[num], _OLD_SUMMARY_WORDS)}"
+                )
+            else:
+                hidden += 1
+        if hidden:
+            earlier_lines.insert(0, f"({hidden} earlier chapters not shown.)")
         earlier_block = (
             "\n".join(earlier_lines) if earlier_lines else "No earlier chapters in this book."
         )
 
         # 4b. Earlier scenes (any book) that connect to this one.
-        related = self._related_scenes_block(card, chapter_num)
+        related = self._related_scenes_block(card, chapter_num) if show_related else ""
         if related:
             earlier_block += "\n\nEARLIER SCENES THAT CONNECT TO THIS ONE (stay consistent; call back where it fits):\n" + related
 
@@ -704,7 +766,7 @@ class Writer(RevisionMixin):
         if existing_text.strip():
             continuation = (
                 "Continue from exactly here (do not repeat this text):\n"
-                + self._tail(existing_text)
+                + self._tail(existing_text, tail_words)
             )
         else:
             continuation = "This is the start of the chapter."
@@ -986,6 +1048,7 @@ class Writer(RevisionMixin):
         and, once every scene exists, the TTS script from the store. Used by
         the scene loop and by the chapter and book review cycles.
         """
+        self._log_location = (book, chapter)
         chapter_path = self._chapter_path(book, chapter)
         sidecar_path = self._sidecar_path(book, chapter)
         blocks_path = self._blocks_path(book, chapter)
@@ -1188,12 +1251,24 @@ class Writer(RevisionMixin):
         return prose_metrics.ngram_counts(texts) if texts else None
 
     def _complete_scene(self, prompt: str, max_tokens: int) -> str:
+        before = getattr(self.llm, "truncations", None)
+        text = self._complete_scene_raw(prompt, max_tokens)
+        after = getattr(self.llm, "truncations", None)
+        if isinstance(before, int) and isinstance(after, int) and after > before:
+            location = getattr(self, "_log_location", None) or ()
+            log_event(self.state.root, "truncated",
+                      "scene text reached the context limit and was cut at its last "
+                      "full sentence", *location)
+        return text
+
+    def _complete_scene_raw(self, prompt: str, max_tokens: int) -> str:
         return self.llm.complete(
             prompt,
             max_tokens=max_tokens,
             temperature=self.config.draft_temperature,
             min_p=self.config.draft_min_p,
             repeat_penalty=self.config.draft_repeat_penalty,
+            allow_truncated=True,
             **(
                 {"dry_multiplier": self.config.draft_dry_multiplier}
                 if self.config.draft_dry_multiplier
@@ -1489,13 +1564,13 @@ Return {"issues": []} if the scene works."""
                 + "\nKeep the same events and roughly the same length. Keep the "
                 "speaker markers. Return only the revised scene."
             )
-            raw = self._complete_scene(request, self._scene_max_tokens(target_words))
             try:
+                raw = self._complete_scene(request, self._scene_max_tokens(target_words))
                 new_blocks, new_prose, _notes = self._blocks_from_draft(
                     raw, cast, character_names, narration_speaker, present_names
                 )
-            except ValueError:
-                break
+            except (LLMError, ValueError):
+                break  # keep the draft: a failed revision must not stop the run
             new_checks = self._scene_checks(new_blocks, card, target_words, present_count)
             old_words = sum(len(b["text"].split()) for b in blocks)
             new_words = sum(len(b["text"].split()) for b in new_blocks)
@@ -1604,20 +1679,18 @@ Return {"issues": []} if the scene works."""
         # prompt and its output fit the model's context.
         min_scenes = max(1 if target < 1200 else 2, -(-target // _MAX_SCENE_WORDS))
         max_scenes = max(min_scenes, min(6, round(target / 600)))
-        ledger_text = json.dumps(
-            {k: v for k, v in (ledger or {}).items() if v}, ensure_ascii=False
-        ) if ledger else "{}"
         interiority_rule = _INTERIORITY_RULES.get(
             self.config.interiority, _INTERIORITY_RULES["medium"]
         )
-        prompt = (
+        head = (
             f"Plan the scenes of chapter {chapter} (about {target} words).\n\n"
             f"Genre: {self.config.genre}\nPoint of view: {pov} (first person)\n"
             if narration_speaker != "narrator" else
             f"Plan the scenes of chapter {chapter} (about {target} words).\n\n"
             f"Genre: {self.config.genre}\n"
         )
-        prompt += (
+        build = lambda budget: head + (  # noqa: E731 - rebuilt per ledger budget
+
             "\nCast:\n" + compact_cast(bible)
             + "\n\nThis chapter (from the outline):\n" + json.dumps(entry, ensure_ascii=False)
             + (
@@ -1632,7 +1705,7 @@ Return {"issues": []} if the scene works."""
             + (f" ({earlier_count} earlier chapters not shown)" if earlier_count else "")
             + ":\n" + ("\n".join(recent) if recent else "Nothing yet; this is the start of the book.")
             + "\n\nContinuity ledger (current facts, open threads, jokes already used):\n"
-            + ledger_text
+            + (ledger_text(ledger, budget) if ledger else "{}")
             + f"""
 
 Respond with a JSON object: {{"scenes": [{min_scenes} to {max_scenes} scene objects, in order]}}
@@ -1649,9 +1722,9 @@ Each scene object MUST have:
 - "ends_with": the line of action or tension the scene ends on
 - "advances" and "resolves": lists of thread IDs (like "T3") from the open threads below that this scene moves forward or settles; empty lists if none
 Scenes connect by cause and effect. Don't reuse jokes or situations from the ledger. Don't resolve open threads early unless this chapter's summary does or the thread list says it must be resolved now."""
+            + ("\n\nOpen threads and set-ups (IDs):\n" + threads_block if threads_block else "")
         )
-        if threads_block:
-            prompt += "\n\nOpen threads and set-ups (IDs):\n" + threads_block
+        prompt = fit_prompt(self.llm, build, 2048, budgets=(12000, 8000, 5000, 2500, 1200))
         required = [str(t) for t in required_threads]
 
         def validate(obj: Any) -> None:
@@ -1676,16 +1749,20 @@ Scenes connect by cause and effect. Don't reuse jokes or situations from the led
                 temperature=self.config.plan_temperature,
                 min_p=self.config.plan_min_p,
             )
-        except LLMError:
-            if not required:
-                raise
+        except LLMError as exc:
+            # Second try: no thread requirement and a much shorter ledger.
+            if required:
+                log_event(
+                    self.state.root, "threads",
+                    "chapter plan could not place required threads " + ", ".join(required),
+                    book, chapter,
+                )
             log_event(
-                self.state.root, "threads",
-                "chapter plan could not place required threads " + ", ".join(required),
-                book, chapter,
+                self.state.root, "fallback",
+                f"chapter plan retried with less context: {exc}"[:200], book, chapter,
             )
             payload = self.llm.complete_json(
-                prompt,
+                build(1200),
                 schema_validator=lambda obj: _validate_chapter_plan(obj, max_scenes),
                 max_tokens=2048,
                 temperature=self.config.plan_temperature,
@@ -1776,9 +1853,28 @@ Scenes connect by cause and effect. Don't reuse jokes or situations from the led
             + chapter_text
             + "\n\nReturn ONLY the one-paragraph summary: no title, no preamble."
         )
-        text = self.llm.complete(prompt, temperature=0.5).strip()
+        try:
+            text = self.llm.complete(prompt, temperature=0.5).strip()
+        except LLMError as exc:
+            # The chapter's own scene cards say what happens in it.
+            text = self._fallback_chapter_summary(book, chapter)
+            if not text:
+                raise
+            log_event(self.state.root, "fallback",
+                      f"chapter summary built from the scene plan: {exc}"[:200], book, chapter)
         self._write_text_step("write", book, chapter, "summary", text)
         return text
+
+    def _fallback_chapter_summary(self, book: int, chapter: int) -> str:
+        path = self.state.step_path("write", book, chapter, "plan")
+        try:
+            scenes = json.loads(path.read_text(encoding="utf-8")).get("scenes", [])
+        except (OSError, ValueError, AttributeError):
+            return ""
+        return " ".join(
+            str(card.get("summary", "")).strip()
+            for card in scenes if isinstance(card, dict) and str(card.get("summary", "")).strip()
+        )
 
     def update_ledger(
         self,
@@ -1833,15 +1929,13 @@ Scenes connect by cause and effect. Don't reuse jokes or situations from the led
             else:
                 chapter_text = ""
 
-            previous_block = json.dumps(
-                previous or {key: [] for key in LEDGER_KEYS},
-                indent=2,
-                ensure_ascii=False,
-            )
-            prompt = (
+            build = lambda budget: (  # noqa: E731 - rebuilt per ledger budget
                 "Update the continuity ledger after a new chapter.\n\n"
                 "Previous ledger (the latest known state):\n"
-                + previous_block
+                + (
+                    ledger_text(previous, budget)
+                    if previous else json.dumps({key: [] for key in LEDGER_KEYS})
+                )
                 + "\n\nNew chapter text:\n"
                 + chapter_text
                 + "\n\nReturn only a compact JSON change set with exactly two "
@@ -1868,12 +1962,20 @@ Scenes connect by cause and effect. Don't reuse jokes or situations from the led
                 "hints) still waiting for a payoff; remove one when it pays off. "
                 "Each list entry must be a string or an object."
             )
-            delta = self.llm.complete_json(
-                prompt,
-                schema_validator=_validate_ledger_delta,
-                max_tokens=2048,
-                temperature=self.config.json_temperature,
-            )
+            prompt = fit_prompt(self.llm, build, 2048)
+            try:
+                delta = self.llm.complete_json(
+                    prompt,
+                    schema_validator=_validate_ledger_delta,
+                    max_tokens=2048,
+                    temperature=self.config.json_temperature,
+                )
+            except LLMError as exc:
+                # Keep the facts we have rather than stop the run; the next
+                # chapter's update sees this chapter's events in its text.
+                log_event(self.state.root, "fallback",
+                          f"ledger not updated for this chapter: {exc}"[:200], book, chapter)
+                delta = {"add": {}, "remove": {}}
             ledger = _apply_ledger_delta(previous, delta)
             write_json(substep_path, ledger)
             self.state.mark_done("write", book, chapter, "ledger_ch")
@@ -1911,7 +2013,14 @@ Scenes connect by cause and effect. Don't reuse jokes or situations from the led
             + "\n".join(lines)
             + "\n\nReturn ONLY the single paragraph."
         )
-        text = self.llm.complete(prompt, temperature=0.7).strip()
+        try:
+            text = self.llm.complete(prompt, temperature=0.7).strip()
+        except LLMError as exc:
+            if not lines:
+                raise
+            text = " ".join(shorten_words(line.split(": ", 1)[-1], 40) for line in lines)
+            log_event(self.state.root, "fallback",
+                      f"book summary joined from chapter summaries: {exc}"[:200], book)
         self._write_text_step("write", book, 0, "book_summary", text)
         return text
 
@@ -2041,6 +2150,7 @@ def _apply_ledger_delta(
             if entry not in ledger[key]:
                 ledger[key].append(entry)
     ledger["used_bits"] = ledger["used_bits"][-_USED_BITS_LIMIT:]
+    ledger["characters"] = dedupe_characters(ledger["characters"])
     for key in _OPTIONAL_LEDGER_KEYS:
         if not ledger[key]:
             del ledger[key]  # newer keys appear only once they hold something

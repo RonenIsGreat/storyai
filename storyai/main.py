@@ -54,8 +54,10 @@ from . import metrics as prose_metrics
 from .threads import ThreadBook
 from .llm import LLMClient
 from .planner import Planner, rebalance_targets
+from .preflight import preflight
 from .progress import ProgressReporter, log_event
-from .state import RunState, write_json
+from .report import book_report, report_markdown, run_health
+from .state import RunState, atomic_write, write_json
 from .tts import (
     TtsEngine,
     _cache_matches,
@@ -139,6 +141,9 @@ def _trial_message(config: Config, state: RunState, written: int, voiced: bool) 
     cover = state.step_path("audio", 1, 0, "cover")
     if cover.is_file():
         lines.append(f"  Cover:    {cover}")
+    report = state.root / "book_01" / "report.md"
+    if report.is_file():
+        lines.append(f"  Report:   {report}")
     lines += [
         "  Measure:  python -m storyai.metrics "
         f"{chapters_dir} --config <your config>",
@@ -204,6 +209,25 @@ def _make_book_cover(
         return None
     log_event(state.root, "cover", f"cover ready ({result['art']}): {result['path']}", book)
     return Path(result["path"])
+
+
+def _write_book_report(
+    config: Config, state: RunState, book: int, num_chapters: int, book_title: str
+) -> None:
+    """Write the book's run report (see :mod:`storyai.report`).
+
+    ``book_XX/report.md`` goes into the library folder with the book;
+    ``series/report_book_XX.md`` and ``.json`` stay in ``output/``. A report
+    problem is logged and never stops the run.
+    """
+    try:
+        report = book_report(state, config, book, num_chapters, book_title)
+        text = report_markdown(report)
+        atomic_write(state.root / f"book_{book:02d}" / "report.md", text)
+        atomic_write(state.root / "series" / f"report_book_{book:02d}.md", text)
+        write_json(state.root / "series" / f"report_book_{book:02d}.json", report)
+    except Exception as exc:  # noqa: BLE001 - a report must never stop a run
+        log_event(state.root, "finalize", f"run report failed: {exc}"[:300], book)
 
 
 def _book_meta(
@@ -534,6 +558,7 @@ def run_pipeline(
                     _release_model(engine)
             reporter.set_step("cover")
             _make_book_cover(config, state, planner, book, book_title)
+            _write_book_report(config, state, book, last_chapter, book_title)
             reporter.finish()
             print(_trial_message(config, state, last_chapter, config.trial_audio))
             return
@@ -569,6 +594,7 @@ def run_pipeline(
         reporter.set_detail("Making the cover")
         cover = _make_book_cover(config, state, planner, book, book_title)
         reporter.set_step("finalize")
+        _write_book_report(config, state, book, num_chapters, book_title)
         finalize_book(
             state, book, book_title, final_root=Path("final"), num_chapters=num_chapters,
             meta=_book_meta(config, state, planner, book, book_title, outline, cover),
@@ -800,6 +826,24 @@ def _progress_totals(config: Config) -> tuple[int, int, int]:
     return config.num_books, config.total_chapters, config.total_words
 
 
+def run_preflight(config: Config, state: RunState, *, writing: bool, audio: bool) -> None:
+    """Check the machine before a long run (see :mod:`storyai.preflight`).
+
+    Warnings are printed and logged; problems that would stop the run later
+    stop it now, before anything is written.
+    """
+    result = preflight(config, state.root, writing=writing, audio=audio)
+    for warning in result.warnings:
+        print(f"warning: {warning}")
+        log_event(state.root, "preflight", f"warning: {warning}")
+    if not result.ok:
+        for error in result.errors:
+            log_event(state.root, "preflight", f"error: {error}")
+        raise RuntimeError(
+            "the run cannot start:\n  - " + "\n  - ".join(result.errors)
+        )
+
+
 def _open_dashboard(url: str) -> None:
     """Open the progress dashboard in the default browser when available."""
     try:
@@ -896,6 +940,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
 
         config = _apply_run_options(config, args)
+        run_preflight(
+            config, state,
+            writing=(args.command == "run"),
+            audio=(args.command == "audio" or not config.trial_active or config.trial_audio),
+        )
         total_books, total_chapters, total_words = _progress_totals(config)
         engine = create_engine(config)
         if args.command == "audio":
@@ -907,6 +956,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 on_update=dashboard.update,
             )
             dashboard.set_provider(reporter.snapshot)
+            dashboard.set_health_provider(lambda: run_health(state.root))
             print(f"Progress dashboard: {dashboard_url}")
             _open_dashboard(dashboard_url)
             reporter.start(total_books, total_chapters)
@@ -944,6 +994,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             on_update=dashboard.update,
         )
         dashboard.set_provider(reporter.snapshot)
+        dashboard.set_health_provider(lambda: run_health(state.root))
         print(f"Progress dashboard: {dashboard_url}")
         _open_dashboard(dashboard_url)
         reporter.start(total_books, total_chapters)

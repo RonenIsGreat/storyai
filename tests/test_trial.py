@@ -224,8 +224,12 @@ def test_full_run_writes_an_audiobookshelf_library(workdir, monkeypatch):
     book1 = series / "Book 1 - A Title"
     assert sorted(p.name for p in book1.iterdir()) == [
         "01 - Ch 1.mp3", "02 - Ch 2.mp3", "03 - Ch 3.mp3",
-        "cover.jpg", "metadata.opf", "reader.txt",
+        "A Title.epub", "A Title.md",
+        "cover.jpg", "metadata.opf", "reader.txt", "report.md",
     ]
+    assert "## Chapter 1: Ch 1" in (book1 / "A Title.md").read_text(encoding="utf-8")
+    assert (workdir / "output" / "archive" / "book_01.zip").is_file()
+    assert (workdir / "output" / "series" / "report_book_01.md").is_file()
     names = [name for name, _ in tagged]
     assert names == ["01 - Ch 1.mp3", "02 - Ch 2.mp3", "03 - Ch 3.mp3", "01 - Ch 1.mp3", "02 - Ch 2.mp3"]
     tags = tagged[3][1]

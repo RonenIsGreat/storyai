@@ -21,3 +21,12 @@ def no_real_cover_model(monkeypatch):
         return real(prompt, model, steps, seed, factory)
 
     monkeypatch.setattr(cover, "generate_art", guarded)
+
+
+@pytest.fixture(autouse=True)
+def no_machine_preflight(monkeypatch):
+    """CLI tests run without a GPU, model file or ffmpeg: skip the start-of-run
+    check (tests/test_preflight.py covers it)."""
+    from storyai import main
+
+    monkeypatch.setattr(main, "run_preflight", lambda *args, **kwargs: None)

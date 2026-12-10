@@ -693,8 +693,9 @@ def test_update_ledger_saves_five_keys_and_chains_previous_ledger(tmp_path):
     assert "A one-paragraph summary." in prompt2
 
 
-def test_update_ledger_rejects_invalid_payload(tmp_path):
-    # A change set with an unknown key must be rejected by the validator.
+def test_update_ledger_rejects_invalid_payload_and_keeps_previous_facts(tmp_path):
+    # A change set with an unknown key is rejected by the validator on every
+    # retry; the run keeps the previous ledger instead of stopping.
     bad_delta = ledger_delta()
     bad_delta["add"]["injuriez"] = ["typo"]
     llm, mock_client = _real_llm(json.dumps(bad_delta))
@@ -703,13 +704,18 @@ def test_update_ledger_rejects_invalid_payload(tmp_path):
     chapter_path.parent.mkdir(parents=True, exist_ok=True)
     chapter_path.write_text("Chapter content.", encoding="utf-8")
     state.mark_done("write", 1, 1, "chapter")
+    before = {"locations": ["Daniel: the cellar"], "knowledge": [], "injuries": [],
+              "items": [], "relationships": [], "open_threads": [], "used_bits": []}
 
-    with pytest.raises(Exception, match="injuriez"):
-        writer.update_ledger(1, 1)
+    ledger = writer.update_ledger(1, 1, ledger_before=before)
 
-    # All retries consumed; no artifact written, step not marked done.
+    # All retries consumed, then the previous facts were kept and logged.
     assert mock_client.chat.completions.create.call_count == 3
-    assert not state.step_path("write", 1, 0, "ledger").exists()
+    assert "typo" not in json.dumps(ledger)
+    assert ledger["locations"] == ["Daniel: the cellar"]
+    assert state.is_done("write", 1, 1, "ledger_ch")
+    log = (state.root / "progress.log").read_text(encoding="utf-8")
+    assert "event=fallback" in log and "ledger not updated" in log
     assert not state.is_done("write", 1, 0, "ledger")
 
 

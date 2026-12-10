@@ -153,6 +153,9 @@ final/
       Book 1 - <Title>/ # one folder per book (Audiobookshelf layout)
         01 - <Chapter title>.mp3   # tagged MP3s, cover embedded
         02 - <Chapter title>.mp3
+        <Title>.md      # the whole book as text
+        <Title>.epub    # the e-book (Audiobookshelf shows it as the book's ebook)
+        report.md       # run report: what was skipped or worked around, chapter metrics
         cover.jpg       # the book cover (also embedded in every MP3)
         desc.txt        # back-cover description (no spoilers)
         reader.txt      # narrator
@@ -170,10 +173,12 @@ narrator, track `N/total`, and `series` / `series-part`. A single-book
 run (`num_books: 1`) has no series folder: `<Author>/<Title>/`.
 
 Per-book finalization: when a book's audio is done, its cover is made
-and the book is written to `final/`; its `output/book_XX/` work tree is
-deleted and its state reset — only `output/state.json` and
-`output/series/` remain (plus the receipt
-`output/series/finalized_book_XX.json`). Resume still works: a rerun
+and the book is written to `final/` with its text (Markdown and EPUB) and
+its run report; its `output/book_XX/` work tree is zipped to
+`output/archive/book_XX.zip` (everything but the audio: plans, chapters,
+reviews, TTS scripts) and then deleted, and its state reset — only
+`output/state.json`, `output/series/` and `output/archive/` remain (plus
+the receipt `output/series/finalized_book_XX.json`). Resume still works: a rerun
 after finalization does not redo the book.
 
 ### Covers
@@ -189,6 +194,38 @@ always has a cover. `cover.style: text` always uses the designed cover;
 `cover.enabled: false` makes none. A trial run makes the cover too, so
 you can check it early: `output/book_01/cover.jpg`. To redo a cover,
 delete that file before the book is finalized.
+
+## Unattended runs
+
+The pipeline is built to finish a whole series without anyone watching:
+
+- **Start-of-run check.** `run` and `audio` first check the model file,
+  llama-cpp-python, CUDA, `qwen-tts`, `ffmpeg` and free disk space (at
+  least 10 GB), and stop at once listing every problem, instead of failing
+  in the audio phase after a book has been written. A trial section, a
+  missing `diffusers` (painted covers) and low disk space are warnings.
+- **Prompts always fit the context.** Prompt sizes are counted with the
+  model's own tokenizer. The continuity ledger is shown to the model as a
+  view that fits a budget (newest facts kept, threads kept longest, one
+  state per character); the stored ledger keeps everything. Scene prompts
+  show the last 5 chapter summaries in full and older ones shortened, and
+  when a prompt would still leave too little room for the scene and its
+  revision, related scenes, older summaries and the voice sample are left
+  out step by step (`event=context`). A scene that still reaches the limit
+  is kept up to its last full sentence (`event=truncated`).
+- **JSON is grammar-constrained.** JSON steps use llama.cpp's JSON grammar
+  (`response_format`), and each retry runs a little warmer so it does not
+  repeat the same mistake.
+- **Failures fall back instead of stopping.** A failed ledger update keeps
+  the previous facts; a failed chapter summary is built from the scene
+  plan; a failed book summary joins the chapter summaries; a failed chapter
+  plan is retried with less context; a failed outline review or scene
+  revision keeps the draft. Each is logged as `event=fallback`.
+- **Run report.** Each book gets `report.md` (in its library folder, and
+  `output/series/report_book_XX.md`/`.json`): every step that was skipped
+  or worked around, per-chapter metrics and scores, the book editor's
+  rewrites and the threads still open. The dashboard's **Run health**
+  panel shows the same counts live, per book, with the latest issues.
 
 ## Resume behaviour
 
@@ -351,7 +388,7 @@ Subcommands:
   `output/series/voices/preview/<character>.mp3` (optional listening check;
   the run never waits for it).
 
-The dashboard shows:
+The dashboard shows (plus **Run health**, see *Unattended runs*):
 
 - **Overall**: progress bars for the whole series (or the trial), the
   current book and the current item (planning, writing chapter N,
@@ -410,8 +447,8 @@ install command.
 
 ## Notes
 
-- Grammar-constrained decoding (e.g. guided JSON generation) is a
-  **fallback only**; v1 relies on retry-based JSON validation: each
-  JSON-producing call is parsed and schema-checked, and failed calls are
-  retried a bounded number of times before the step fails.
+- JSON-producing calls use llama.cpp's JSON grammar when the installed
+  llama-cpp-python supports `response_format` (otherwise it is skipped
+  with no error), and are still parsed and schema-checked, with bounded,
+  progressively warmer retries that feed the error back.
 - Tests: `python -m pytest tests/ -v`.

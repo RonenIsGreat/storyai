@@ -46,7 +46,9 @@ import json
 from typing import Any, Dict, List, Optional
 
 from storyai.config import Config
-from storyai.llm import LLMClient, validate_schema
+from storyai.budget import ledger_text
+from storyai.llm import LLMClient, LLMError, validate_schema
+from storyai.progress import log_event
 from storyai import metrics as prose_metrics
 from storyai.state import RunState, atomic_write, write_json
 
@@ -74,6 +76,10 @@ CHAPTER_TYPES = (
 )
 
 #: System prompt shared by all planning calls.
+#: Characters of earlier books' continuity facts shown to the book planner
+#: (the newest facts per list; the stored ledger keeps everything).
+_CONTINUITY_CHARS = 9000
+
 _PLANNER_SYSTEM = (
     "You are the planning module of a local book-series pipeline. "
     "Respond with ONLY a valid JSON object, exactly matching the requested shape. "
@@ -652,7 +658,7 @@ Change: {arc_entry.get('change', '')}
             prompt += (
                 "\nFinal ledger (continuity facts locked in from earlier books - "
                 "do not contradict them):\n"
-                + json.dumps(final_ledger, indent=2, ensure_ascii=False)
+                + ledger_text(final_ledger, _CONTINUITY_CHARS)
             )
         prompt += f"""
 
@@ -807,7 +813,7 @@ It will be spoken aloud by the narrator, so it must sound good out loud.
         if final_ledger:
             text += (
                 "\nContinuity facts from earlier books (do not contradict them):\n"
-                + json.dumps(final_ledger, ensure_ascii=False)
+                + ledger_text(final_ledger, _CONTINUITY_CHARS)
             )
         return text
 
@@ -969,13 +975,19 @@ List at most 8 concrete problems, each naming the chapter numbers involved, for 
 - an ending (climax, resolution) that is rushed or unearned
 Return {"issues": []} if the outline is already strong."""
             )
-            critique = self.llm.complete_json(
-                critique_prompt,
-                system=_PLANNER_SYSTEM,
-                schema_validator=_validate_issues,
-                max_tokens=1536,
-                temperature=self.config.json_temperature,
-            )
+            try:
+                critique = self.llm.complete_json(
+                    critique_prompt,
+                    system=_PLANNER_SYSTEM,
+                    schema_validator=_validate_issues,
+                    max_tokens=1536,
+                    temperature=self.config.json_temperature,
+                )
+            except LLMError as exc:
+                # The review only improves the draft; the draft is usable as is.
+                log_event(self.state.root, "fallback",
+                          f"outline review skipped: {exc}"[:200], book_num)
+                critique = {"issues": []}
             issues = [i.strip() for i in critique["issues"] if isinstance(i, str) and i.strip()]
             if issues:
                 revise_prompt = (
@@ -994,15 +1006,20 @@ Return {"issues": []} if the outline is already strong."""
                     + "\nKeep what already works. You may add, merge, split or reorder chapters.\n"
                     + self._outline_rules(book_num)
                 )
-                revised = self.llm.complete_json(
-                    revise_prompt,
-                    system=_PLANNER_SYSTEM,
-                    schema_validator=self._outline_validator(book_num),
-                    max_tokens=6144,
-                    **self._plan_sampling(),
-                )
-                outline = self._finalize_outline(book_num, revised)
-                outline["review_issues"] = issues[:8]
+                try:
+                    revised = self.llm.complete_json(
+                        revise_prompt,
+                        system=_PLANNER_SYSTEM,
+                        schema_validator=self._outline_validator(book_num),
+                        max_tokens=6144,
+                        **self._plan_sampling(),
+                    )
+                except LLMError as exc:
+                    log_event(self.state.root, "fallback",
+                              f"outline revision failed, keeping the draft: {exc}"[:200], book_num)
+                else:
+                    outline = self._finalize_outline(book_num, revised)
+                    outline["review_issues"] = issues[:8]
         self._finish_step("plan", book_num, 0, "outline", outline)
         return outline
 

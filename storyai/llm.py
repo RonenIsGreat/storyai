@@ -122,7 +122,13 @@ class LLMClient:
     OpenAI-shaped mock in unit tests.
     """
     _CONTEXT_SAFETY_TOKENS = 512
+    #: Reserve for the chat template when the prompt is counted exactly.
+    _EXACT_SAFETY_TOKENS = 192
     _MAX_LENGTH_RETRIES = 2
+    #: Cleared (for the process) if llama-cpp-python rejects ``response_format``.
+    _json_grammar_ok = True
+    #: Highest temperature a JSON retry is raised to.
+    _JSON_RETRY_MAX_TEMPERATURE = 0.7
 
     def __init__(
         self,
@@ -155,6 +161,8 @@ class LLMClient:
         self._sleep = sleep
         self.client = client
         self._model = None
+        #: Prose answers cut at the context limit and kept (``allow_truncated``).
+        self.truncations = 0
 
     def _load_model(self):
         """Load the configured GGUF on demand, requiring GPU support."""
@@ -260,8 +268,19 @@ class LLMClient:
         min_p: Optional[float] = None,
         repeat_penalty: Optional[float] = None,
         dry_multiplier: Optional[float] = None,
+        json_mode: bool = False,
+        allow_truncated: bool = False,
     ) -> str:
         """Send one chat completion and return the content string.
+
+        *json_mode* constrains the in-process model to valid JSON with
+        llama.cpp's JSON grammar (``response_format``), so a JSON step cannot
+        fail on malformed output; it is skipped when the installed
+        llama-cpp-python does not accept it. *allow_truncated* returns the
+        text cut at its last complete sentence when the output reaches the
+        token limit and the context has no room left to grow it, instead of
+        raising: used for prose, where a slightly short scene beats a stopped
+        run.
 
         *min_p* and *repeat_penalty* are optional llama.cpp sampling
         controls; when ``None`` they are not sent, so the runtime's own
@@ -310,12 +329,29 @@ class LLMClient:
                             **extra,
                         )
                     else:
-                        response = model.create_chat_completion(
-                            messages=messages,
-                            max_tokens=request_tokens,
-                            temperature=temperature,
-                            **self._supported_sampling(model, sampling),
-                        )
+                        extra_args = dict(self._supported_sampling(model, sampling))
+                        if json_mode and self._json_grammar_ok:
+                            extra_args["response_format"] = {"type": "json_object"}
+                        try:
+                            response = model.create_chat_completion(
+                                messages=messages,
+                                max_tokens=request_tokens,
+                                temperature=temperature,
+                                **extra_args,
+                            )
+                        except TypeError:
+                            if "response_format" not in extra_args:
+                                raise
+                            # Older llama-cpp-python: no JSON grammar; retries
+                            # with validation feedback still apply.
+                            type(self)._json_grammar_ok = False
+                            extra_args.pop("response_format")
+                            response = model.create_chat_completion(
+                                messages=messages,
+                                max_tokens=request_tokens,
+                                temperature=temperature,
+                                **extra_args,
+                            )
                     choice = (
                         response["choices"][0]
                         if isinstance(response, dict)
@@ -367,6 +403,11 @@ class LLMClient:
                         max_allowed, max(request_tokens * 2, request_tokens + 512)
                     )
                     continue
+                if allow_truncated:
+                    kept = _cut_to_last_sentence(content)
+                    if kept:
+                        self.truncations += 1
+                        return kept
                 raise LLMError(
                     "LLM output was cut off at its token limit "
                     f"({request_tokens:,} tokens). The request used about "
@@ -379,13 +420,42 @@ class LLMClient:
 
         raise LLMError("LLM output remained truncated after automatic retries")
 
-    def _available_output_tokens(self, messages: List[Dict[str, str]]) -> int:
-        """Conservatively estimate remaining context space for generated text.
+    def count_tokens(self, text: str) -> Optional[int]:
+        """Exact token count from the loaded model's tokenizer, else ``None``.
 
-        llama.cpp does not expose its tokenizer through this client. Estimating
-        one token per three UTF-8 bytes errs on the safe side for prose and JSON,
-        with an additional fixed reserve for tokenizer and chat-template overhead.
+        Only the in-process llama.cpp model has a tokenizer; an injected test
+        client does not, and then callers fall back to an estimate.
         """
+        if self.client is not None:
+            return None
+        try:
+            model = self._load_model()
+            return len(model.tokenize(text.encode("utf-8"), add_bos=False, special=True))
+        except LLMError:
+            raise
+        except Exception:  # noqa: BLE001 - tokenizer API differences: estimate instead
+            return None
+
+    def available_output_tokens(self, prompt: str, system: Optional[str] = None) -> int:
+        """Tokens left for the answer to *prompt* in the configured context."""
+        messages: List[Dict[str, str]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        return self._available_output_tokens(messages)
+
+    def _available_output_tokens(self, messages: List[Dict[str, str]]) -> int:
+        """Remaining context space for generated text.
+
+        With the in-process model the prompt is counted exactly with its own
+        tokenizer, plus a small reserve for the chat template. Otherwise one
+        token per three UTF-8 bytes is assumed, which errs on the safe side
+        for prose and JSON, with a larger fixed reserve.
+        """
+        exact = [self.count_tokens(m.get("content", "")) for m in messages]
+        if exact and all(n is not None for n in exact):
+            used = sum(exact) + 16 * len(messages)  # type: ignore[arg-type]
+            return max(0, self.context_size - used - self._EXACT_SAFETY_TOKENS)
         prompt_bytes = sum(
             len(message.get("content", "").encode("utf-8"))
             for message in messages
@@ -439,12 +509,23 @@ class LLMClient:
         current_max_tokens = max_tokens
 
         for attempt in range(self.max_retries):
+            # A retry at the same low temperature tends to repeat the same
+            # mistake: warm each retry up a little.
+            attempt_temperature = (
+                temperature
+                if attempt == 0
+                else min(
+                    max(temperature, self._JSON_RETRY_MAX_TEMPERATURE),
+                    temperature + 0.2 * attempt,
+                )
+            )
             raw = self.complete(
                 current_prompt,
                 system=system,
                 max_tokens=current_max_tokens,
-                temperature=temperature,
+                temperature=attempt_temperature,
                 min_p=min_p,
+                json_mode=True,
             )
             try:
                 if not isinstance(raw, str):
@@ -482,3 +563,16 @@ class LLMClient:
             f"LLM did not return valid JSON after {self.max_retries} "
             f"attempt(s); last error: {last_error}"
         )
+
+
+_SENTENCE_END = re.compile(r"""[.!?]["')\]]*(?=\s|$)""")
+
+
+def _cut_to_last_sentence(text: Optional[str]) -> str:
+    """*text* up to its last complete sentence ('' if there is none)."""
+    if not isinstance(text, str):
+        return ""
+    ends = list(_SENTENCE_END.finditer(text))
+    if not ends:
+        return ""
+    return text[: ends[-1].end()].strip()

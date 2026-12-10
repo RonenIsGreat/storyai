@@ -18,8 +18,10 @@ and returns the receipt's stored final path without touching anything.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -28,6 +30,7 @@ from typing import Callable, List, Optional
 from xml.sax.saxutils import escape
 
 from .assemble import AssemblyError, tag_mp3
+from .manuscript import export_manuscript
 from .progress import log_event
 from .state import RunState, write_json
 
@@ -190,6 +193,12 @@ def _write_library_book(
     if meta.narrator:
         (staging / "reader.txt").write_text(meta.narrator + "\n", encoding="utf-8")
     (staging / "metadata.opf").write_text(opf_document(meta), encoding="utf-8")
+    # The book's text (Markdown + EPUB) and the run report, before the work
+    # tree that holds them is archived.
+    export_manuscript(state, book, num_chapters, meta, staging, safe_name(meta.title, "Book"))
+    report = state.root / f"book_{book:02d}" / "report.md"
+    if report.is_file():
+        shutil.copyfile(report, staging / "report.md")
 
     pending = _pending_path(state, book)
     final_dir = None
@@ -210,6 +219,53 @@ def _write_library_book(
     final_dir.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(staging), str(final_dir))
     return final_dir
+
+
+#: Work-tree parts not archived: audio caches (the MP3s are in the library)
+#: and the library staging folder.
+_ARCHIVE_SKIP_DIRS = {"audio", "library"}
+_ARCHIVE_SKIP_SUFFIXES = {".wav", ".mp3", ".tmp"}
+
+
+def archive_path(state: RunState, book: int) -> Path:
+    return state.root / "archive" / f"book_{book:02d}.zip"
+
+
+def archive_work_tree(state: RunState, book: int) -> bool:
+    """Zip ``output/book_XX`` (text, plans, reviews, scripts; no audio) to
+    ``output/archive/book_XX.zip`` so the book can be re-read, re-voiced or
+    inspected after the work tree is deleted.
+
+    Written to a temporary file and renamed, so an existing archive is always
+    complete; one that already exists is kept (a rerun after an interrupted
+    cleanup must not replace it with a partial tree). Returns ``False`` if
+    the archive could not be written.
+    """
+    target = archive_path(state, book)
+    if target.is_file():
+        return True
+    work = state.root / f"book_{book:02d}"
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as archive:
+            for folder, dirs, files in os.walk(work):
+                rel_folder = Path(folder).relative_to(work)
+                if rel_folder == Path("."):
+                    dirs[:] = [d for d in dirs if d not in _ARCHIVE_SKIP_DIRS]
+                for name in files:
+                    if Path(name).suffix.lower() in _ARCHIVE_SKIP_SUFFIXES:
+                        continue
+                    archive.write(Path(folder) / name, str(rel_folder / name))
+        tmp.replace(target)
+    except OSError as exc:
+        log_event(state.root, "finalize", f"archive failed: {exc}"[:300], book)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+    return True
 
 
 def _pending_path(state: RunState, book: int) -> Path:
@@ -322,7 +378,11 @@ def _commit_finalized(
     the receipt (the commit point)."""
     work = state.root / f"book_{book:02d}"
     if work.exists():
-        shutil.rmtree(work)
+        if archive_work_tree(state, book):
+            shutil.rmtree(work)
+        else:
+            log_event(state.root, "finalize",
+                      f"could not archive {work}; it was left in place", book)
     state.clear_book(book)
     receipt_path = state.step_path("audio", book, 0, "finalized")
     receipt = {
